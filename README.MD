@@ -16,6 +16,7 @@
 > **开源溯源与致谢（Fork 声明）**
 > - 本项目 **Fork 自 [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) 的 `main` 主分支**，保留其单二进制 Go + SQLite 架构、三口径校验模型、费用中心精度对齐与一键晶砂打码设计。
 > - 同时深度融合吸收了 **[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) 的 `main` 主分支**核心特性（4 步向导无损换 IP 与共享带宽包入组、一日一轮/一月一轮排班与空档停机、单机保活运行窗口、显式多域名 DNS 绑定、纯 POSIX 探针与独立 Bark 推送）。
+> - **上游源码作者与贡献者署名**：[`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) 原作者 **青柠**（[@Kori1c](https://github.com/Kori1c) / [@wang4386](https://github.com/wang4386)）及贡献者 [@xixi-zhao](https://github.com/xixi-zhao)、[@kfqkfy](https://github.com/kfqkfy)；[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) 原作者 [@BeacherZ](https://github.com/BeacherZ) 及贡献者 [@PyGuy2](https://github.com/PyGuy2)；整合重构与安全加固维护 [@clawpai](https://github.com/clawpai)（详见文末[完整源码署名清单](#源码署名与第三方开源组件致谢)）。
 > - 在此向两位原作者致以诚挚感谢，本项目继续遵循 [MIT License](LICENSE) 开源共享。
 
 ---
@@ -358,6 +359,33 @@ node --test tests/*.cjs
 # 多视口无头浏览器隐私泄露与响应式布局测试（需安装 playwright-core 与本地 Chrome）
 node tests/browser/privacy.cjs
 ```
+
+---
+
+## 源码署名与第三方开源组件致谢
+
+本项目在开发与演进过程中使用了以下上游开源项目的源码/设计及第三方开源库，谨向所有原作者与社区贡献者致谢：
+
+### 1. 上游核心项目署名
+
+| 项目仓库 | 原作者与贡献者 | 开源协议 | 源码与特性溯源说明 |
+| :--- | :--- | :--- | :--- |
+| [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller)（`main`） | **青柠**（[@Kori1c](https://github.com/Kori1c) / [@wang4386](https://github.com/wang4386)）、[@xixi-zhao](https://github.com/xixi-zhao)、[@kfqkfy](https://github.com/kfqkfy) | MIT | 单二进制 Go + SQLite 基础架构、阿里云 OpenAPI 签名通信、CDT + CMS 流量保护底座、费用中心（BSS）精度对齐、Passkey 登录、`.ecsbkp` 加密备份与晶砂隐私打码设计 |
+| [`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management)（`main`） | [@BeacherZ](https://github.com/BeacherZ)、[@PyGuy2](https://github.com/PyGuy2) | MIT | 4 步向导无损更换 EIP（含共享带宽包入组与旧 IP 保留回退）、联合换班（`0–24h` 时刻表 / `1–31` 日轮值 / 空档停机 / 启动故障顺延）、整点流量均衡、单机保活运行窗口、显式多域名 DNS 绑定、`vnStat` 分钟级探针校准与独立 Bark 推送方案 |
+
+### 2. 内置与引用的第三方开源库署名
+
+| 组件 / 依赖库 | 作者 / 维护组织 | 开源协议 | 用途说明 |
+| :--- | :--- | :--- | :--- |
+| [`vuejs/core` (Vue.js v3.5.28)](https://github.com/vuejs/core) | Yuxi (Evan) You & Vue contributors | MIT | 前端响应式视图运行时（内置于 `static/vue.global.prod.js`） |
+| [`apache/echarts` (v5.4.3)](https://github.com/apache/echarts) & [`zrender`](https://github.com/ecomfe/zrender) | Apache Software Foundation & Baidu ECOMFE | Apache-2.0 / BSD-3-Clause | 流量趋势与用量可视化图表引擎（内置于 `static/echarts.min.js`） |
+| [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite) | Jan Mercl & The Sqlite Authors | BSD-3-Clause / Public Domain | 纯 Go（`CGO_ENABLED=0`）嵌入式 SQLite 数据库驱动 |
+| [`go-webauthn/webauthn`](https://github.com/go-webauthn/webauthn) | go-webauthn contributors | BSD-3-Clause | WebAuthn / Passkey 硬件密钥与生物识别认证协议实现 |
+| [`libdns`](https://github.com/libdns/libdns)（[`alidns`](https://github.com/libdns/alidns) / [`tencentcloud`](https://github.com/libdns/tencentcloud) / [`huaweicloud`](https://github.com/libdns/huaweicloud)） | Matthew Holt & libdns contributors | MIT | 阿里云 DNS、腾讯云 DNSPod、华为云 DNS 记录同步驱动 |
+| [`aws/aws-sdk-go-v2`](https://github.com/aws/aws-sdk-go-v2) (`signer/v4`) | Amazon Web Services | Apache-2.0 | 远程 S3 兼容对象存储加密备份离线 SigV4 签名 |
+| [`golang.org/x/crypto`](https://cs.opensource.google/go/x/crypto) & [`golang.org/x/net`](https://cs.opensource.google/go/x/net) | The Go Authors | BSD-3-Clause | Argon2id、NaCl SecretBox（XSalsa20-Poly1305）、bcrypt 及 SOCKS5 代理 |
+
+---
 
 ## 开源许可
 
