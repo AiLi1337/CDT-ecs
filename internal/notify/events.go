@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 type EventConfig struct {
@@ -255,27 +257,34 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 		}
 	}
 	bodyTemplate := cfg.WebhookBody
-	endpoint := replaceURL(cfg.WebhookURL)
+	endpoint := strings.TrimSpace(replaceURL(cfg.WebhookURL))
+	if endpoint == "" {
+		return fmt.Errorf("webhook URL 不能为空")
+	}
+	if _, err := app.ValidateOutboundURL(endpoint, true); err != nil {
+		return err
+	}
 	var body []byte
 	if method == http.MethodGet {
+		parsed, err := url.Parse(endpoint)
+		if err != nil {
+			return sanitizeTransportError(err)
+		}
 		if bodyTemplate != "" {
-			if parsed, err := url.Parse(endpoint); err == nil {
-				values := parsed.Query()
-				values.Set("message", replace(bodyTemplate, false))
-				parsed.RawQuery = values.Encode()
-				endpoint = parsed.String()
-			}
+			values := parsed.Query()
+			values.Set("message", replace(bodyTemplate, false))
+			parsed.RawQuery = values.Encode()
+			endpoint = parsed.String()
 		} else {
-			parsed, err := url.Parse(endpoint)
-			if err != nil {
-				return err
-			}
 			values := parsed.Query()
 			values.Set("title", event.Title)
 			values.Set("text", event.Text)
 			values.Set("time", time.Now().Format(time.RFC3339))
 			parsed.RawQuery = values.Encode()
 			endpoint = parsed.String()
+		}
+		if _, err := app.ValidateOutboundURL(endpoint, true); err != nil {
+			return err
 		}
 	} else if bodyTemplate != "" {
 		bodyText := replace(bodyTemplate, typeName == "JSON" || strings.HasPrefix(strings.TrimSpace(bodyTemplate), "{"))
@@ -299,7 +308,7 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, strings.NewReader(string(body)))
 	if err != nil {
-		return err
+		return sanitizeTransportError(err)
 	}
 	if method != http.MethodGet {
 		if typeName == "FORM" {
@@ -311,13 +320,16 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := app.NewSafeHTTPClient(12*time.Second, false)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return sanitizeTransportError(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("HTTP %d 重定向已拒绝", resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

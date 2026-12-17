@@ -215,8 +215,8 @@ func (s *Store) SaveRotationGroup(g app.RotationGroup) (*app.RotationGroup, erro
 	}
 	g.FallbackIP = strings.TrimSpace(g.FallbackIP)
 	if g.FallbackIP != "" {
-		ip := net.ParseIP(g.FallbackIP)
-		if ip.To4() == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || strings.TrimSpace(g.DomainRecord) == "" {
+		parsed := net.ParseIP(g.FallbackIP)
+		if parsed == nil || parsed.To4() == nil || strings.Contains(g.FallbackIP, ":") || !app.IsPublicRoutableIP(parsed) || strings.TrimSpace(g.DomainRecord) == "" {
 			return nil, fmt.Errorf("备用地址需要有效的公网 IPv4 和共享域名")
 		}
 	}

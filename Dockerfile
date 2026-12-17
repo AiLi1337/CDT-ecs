@@ -21,12 +21,19 @@ RUN apk add --no-cache ca-certificates tzdata wget su-exec \
     && addgroup -S -g 10001 ecs-controller \
     && adduser -S -D -H -u 10001 -G ecs-controller ecs-controller \
     && mkdir -p /var/lib/ecs-controller /app/static \
-    && chown -R ecs-controller:ecs-controller /var/lib/ecs-controller /app
+    && chown ecs-controller:ecs-controller /var/lib/ecs-controller \
+    && chmod 0700 /var/lib/ecs-controller \
+    && chown -R root:root /app \
+    && chmod 0755 /app /app/static
 
 WORKDIR /app
-COPY --from=builder /out/ecs-controller /app/ecs-controller
-COPY --chown=ecs-controller:ecs-controller template.html /app/template.html
-COPY --chown=ecs-controller:ecs-controller static /app/static
+COPY --from=builder --chown=root:root /out/ecs-controller /app/ecs-controller
+COPY --chown=root:root template.html /app/template.html
+COPY --chown=root:root static /app/static
+RUN chmod 0755 /app/ecs-controller \
+    && chmod 0644 /app/template.html \
+    && find /app/static -type d -exec chmod 0755 {} + \
+    && find /app/static -type f -exec chmod 0644 {} +
 
 ENV TZ=Asia/Shanghai \
     ECS_APP_DIR=/app \
@@ -39,3 +46,4 @@ RUN chmod 0755 /entrypoint-go.sh
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD wget -q -O - http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["/entrypoint-go.sh"]
+CMD ["/app/ecs-controller"]

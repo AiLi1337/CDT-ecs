@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -738,6 +739,10 @@ func TestProbeSharedBWOutlierGuardAndBarkEncryptedBackup(t *testing.T) {
 	}
 
 	// 3. Bark notification delivery, Basic Auth, URL normalization, and secret redaction.
+	prevLoopback := app.IsAllowedOutboundAddr(netip.MustParseAddr("127.0.0.1"))
+	app.SetAllowLoopbackForTest(true)
+	t.Cleanup(func() { app.SetAllowLoopbackForTest(prevLoopback) })
+
 	var gotAuthUser, gotAuthPass string
 	var gotPayload map[string]any
 	barkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -813,5 +818,21 @@ func TestProbeSharedBWOutlierGuardAndBarkEncryptedBackup(t *testing.T) {
 	eipTasks, _ := st2.ListActiveOrKeptEIPReplacements()
 	if len(eipTasks) != 0 {
 		t.Fatalf("ephemeral eip_replacements must be cleared on restore, got %+v", eipTasks)
+	}
+}
+
+func TestProbeServiceBlocksMetadataAndCGNAT(t *testing.T) {
+	for _, blocked := range []string{
+		"100.100.100.200",
+		"100.64.0.1",
+		"169.254.169.254",
+		"127.0.0.1",
+		"10.0.0.1",
+		"::ffff:100.100.100.200",
+	} {
+		err := probeService(context.Background(), blocked, 80)
+		if err == nil || !strings.Contains(err.Error(), "公网地址") {
+			t.Fatalf("expected probeService to reject %s before dialing, got %v", blocked, err)
+		}
 	}
 }

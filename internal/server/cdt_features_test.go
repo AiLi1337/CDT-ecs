@@ -104,6 +104,8 @@ func (c *serverCDTCloud) GetMonthlyBilling(ctx context.Context, billingCycle, si
 }
 
 func TestCDTFeaturesAuthCSRFAndEndToEndHandlers(t *testing.T) {
+	app.SetAllowLoopbackForTest(true)
+	t.Cleanup(func() { app.SetAllowLoopbackForTest(false) })
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

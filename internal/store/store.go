@@ -450,6 +450,39 @@ func (s *Store) migratePlaintextSecrets() error {
 		}
 	}
 
+	sessRows, err := s.DB.Query(`SELECT id,csrf_token FROM sessions WHERE csrf_token<>'' AND csrf_token NOT LIKE 'ENC1%'`)
+	if err != nil {
+		return fmt.Errorf("inspect legacy sessions: %w", err)
+	}
+	type legacySession struct {
+		id   string
+		csrf string
+	}
+	legacySessions := make([]legacySession, 0)
+	for sessRows.Next() {
+		var item legacySession
+		if err := sessRows.Scan(&item.id, &item.csrf); err != nil {
+			sessRows.Close()
+			return fmt.Errorf("read legacy session: %w", err)
+		}
+		legacySessions = append(legacySessions, item)
+	}
+	if err := sessRows.Err(); err != nil {
+		sessRows.Close()
+		return fmt.Errorf("scan legacy sessions: %w", err)
+	}
+	sessRows.Close()
+	for _, item := range legacySessions {
+		sealedCSRF, sealErr := s.Seal(item.csrf)
+		if sealErr != nil {
+			return sealErr
+		}
+		if _, err := s.DB.Exec(`UPDATE sessions SET id=?,csrf_token=? WHERE id=?`, hashToken(item.id), sealedCSRF, item.id); err != nil {
+			// If a hashed row already exists for the same token, drop the stale plaintext row.
+			_, _ = s.DB.Exec(`DELETE FROM sessions WHERE id=?`, item.id)
+		}
+	}
+
 	rows, err = s.DB.Query(`SELECT task_id,login_password,payload FROM ecs_create_tasks`)
 	if err != nil {
 		return fmt.Errorf("inspect ECS task secrets: %w", err)
@@ -629,6 +662,7 @@ func (s *Store) Settings() map[string]string {
 }
 
 func (s *Store) AddLog(kind, message string) {
+	message = app.RedactLogMessage(message)
 	_, _ = s.DB.Exec(`INSERT INTO logs(type,message,created_at) VALUES(?,?,?)`, kind, message, time.Now().Unix())
 }
 
@@ -651,6 +685,7 @@ func (s *Store) Logs(tab string, limit int) []map[string]any {
 		var id, created int64
 		var kind, message string
 		if rows.Scan(&id, &kind, &message, &created) == nil {
+			message = app.RedactLogMessage(message)
 			result = append(result, map[string]any{"id": id, "type": kind, "message": message, "created_at": created, "time_str": time.Unix(created, 0).Format("2006-01-02 15:04:05")})
 		}
 	}
@@ -842,27 +877,112 @@ func (s *Store) CreateSession(id, csrf string, ttl time.Duration) error {
 }
 
 func (s *Store) CreateSessionWithMeta(id, csrf, ip, userAgent string, ttl time.Duration) error {
-	now := time.Now().Unix()
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("session id is empty")
+	}
+	sealedCSRF, err := s.Seal(csrf)
+	if err != nil {
+		return err
+	}
+	if len(ip) > 128 {
+		ip = ip[:128]
+	}
 	if len(userAgent) > 256 {
 		userAgent = userAgent[:256]
 	}
-	_, err := s.DB.Exec(`INSERT INTO sessions(id,csrf_token,ip,user_agent,created_at,expires_at) VALUES(?,?,?,?,?,?)`, id, csrf, ip, userAgent, now, time.Now().Add(ttl).Unix())
+	now := time.Now()
+	_, err = s.DB.Exec(`INSERT INTO sessions(id,csrf_token,ip,user_agent,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		hashToken(id), sealedCSRF, ip, userAgent, now.Unix(), now.Add(ttl).Unix())
 	return err
 }
 
-func (s *Store) Session(id string) (csrf string, ok bool) {
-	var expires int64
-	err := s.DB.QueryRow(`SELECT csrf_token,expires_at FROM sessions WHERE id=?`, id).Scan(&csrf, &expires)
-	if err != nil || expires < time.Now().Unix() {
-		if err == nil {
-			_, _ = s.DB.Exec(`DELETE FROM sessions WHERE id=?`, id)
-		}
+func (s *Store) Session(rawID string) (csrf string, ok bool) {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
 		return "", false
 	}
-	return csrf, true
+	now := time.Now().Unix()
+	hashedID := hashToken(rawID)
+	var storedID, storedCSRF string
+	var expires int64
+	err := s.DB.QueryRow(`SELECT id,csrf_token,expires_at FROM sessions WHERE id=?`, hashedID).Scan(&storedID, &storedCSRF, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.DB.QueryRow(`SELECT id,csrf_token,expires_at FROM sessions WHERE id=?`, rawID).Scan(&storedID, &storedCSRF, &expires)
+	}
+	if err != nil {
+		return "", false
+	}
+	if expires < now {
+		_, _ = s.DB.Exec(`DELETE FROM sessions WHERE id=?`, storedID)
+		return "", false
+	}
+	plainCSRF, decErr := s.OpenSecret(storedCSRF)
+	if decErr != nil {
+		return "", false
+	}
+	if storedID == rawID && storedID != hashedID {
+		if sealed, sealErr := s.Seal(plainCSRF); sealErr == nil {
+			_, _ = s.DB.Exec(`UPDATE sessions SET id=?,csrf_token=? WHERE id=?`, hashedID, sealed, rawID)
+		}
+	}
+	return plainCSRF, true
 }
 
-func (s *Store) DeleteSession(id string) { _, _ = s.DB.Exec(`DELETE FROM sessions WHERE id=?`, id) }
+func (s *Store) SessionCreatedAt(rawID string) (int64, bool) {
+	rawID = strings.TrimSpace(rawID)
+	if rawID == "" {
+		return 0, false
+	}
+	now := time.Now().Unix()
+	hashedID := hashToken(rawID)
+	var storedID string
+	var createdAt, expiresAt int64
+	err := s.DB.QueryRow(`SELECT id,created_at,expires_at FROM sessions WHERE id=?`, hashedID).Scan(&storedID, &createdAt, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.DB.QueryRow(`SELECT id,created_at,expires_at FROM sessions WHERE id=?`, rawID).Scan(&storedID, &createdAt, &expiresAt)
+	}
+	if err != nil {
+		return 0, false
+	}
+	if expiresAt < now {
+		_, _ = s.DB.Exec(`DELETE FROM sessions WHERE id=?`, storedID)
+		return 0, false
+	}
+	return createdAt, true
+}
+
+func (s *Store) RevokeAllAuthArtifactsExcept(currentRawCookieID string) {
+	currentRawCookieID = strings.TrimSpace(currentRawCookieID)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		if currentRawCookieID == "" {
+			_, _ = s.DB.Exec(`DELETE FROM sessions`)
+		} else {
+			_, _ = s.DB.Exec(`DELETE FROM sessions WHERE id<>? AND id<>?`, hashToken(currentRawCookieID), currentRawCookieID)
+		}
+		_, _ = s.DB.Exec(`DELETE FROM passkey_challenges`)
+		_, _ = s.DB.Exec(`DELETE FROM telegram_action_tokens`)
+		return
+	}
+	defer tx.Rollback()
+	if currentRawCookieID == "" {
+		_, _ = tx.Exec(`DELETE FROM sessions`)
+	} else {
+		_, _ = tx.Exec(`DELETE FROM sessions WHERE id<>? AND id<>?`, hashToken(currentRawCookieID), currentRawCookieID)
+	}
+	_, _ = tx.Exec(`DELETE FROM passkey_challenges`)
+	_, _ = tx.Exec(`DELETE FROM telegram_action_tokens`)
+	_ = tx.Commit()
+}
+
+func (s *Store) DeleteSession(idOrHash string) {
+	idOrHash = strings.TrimSpace(idOrHash)
+	if idOrHash == "" {
+		return
+	}
+	_, _ = s.DB.Exec(`DELETE FROM sessions WHERE id=? OR id=?`, idOrHash, hashToken(idOrHash))
+}
 
 func (s *Store) EnqueueJob(jobID, kind, entityKey string, payload any) error {
 	if kind == "create_ecs" {
@@ -1385,12 +1505,22 @@ func (s *Store) UpdateLastKeepAlive(id int64, at int64) error {
 }
 
 func (s *Store) SaveGroups(groups []app.AccountGroup) error {
+	return s.saveGroups(groups, true)
+}
+
+func (s *Store) saveGroups(groups []app.AccountGroup, validateRegion bool) error {
 	copyGroups := make([]app.AccountGroup, len(groups))
 	copy(copyGroups, groups)
 	seenAccountRegions := make(map[string]struct{}, len(copyGroups))
-	for _, group := range copyGroups {
-		accessKeyID := strings.TrimSpace(group.AccessKeyID)
-		regionID := strings.ToLower(strings.TrimSpace(group.RegionID))
+	for i := range copyGroups {
+		accessKeyID := strings.TrimSpace(copyGroups[i].AccessKeyID)
+		regionID := strings.ToLower(strings.TrimSpace(copyGroups[i].RegionID))
+		if validateRegion {
+			if !app.ValidRegionID(regionID) {
+				return fmt.Errorf("无效的区域 ID")
+			}
+			copyGroups[i].RegionID = regionID
+		}
 		if accessKeyID == "" || regionID == "" {
 			continue
 		}
@@ -1508,7 +1638,7 @@ func (s *Store) LoadGroups() ([]app.AccountGroup, error) {
 		derived = len(groups) > 0
 	}
 	if legacyPlaintext || derived {
-		if err := s.SaveGroups(groups); err != nil {
+		if err := s.saveGroups(groups, false); err != nil {
 			return nil, err
 		}
 	}

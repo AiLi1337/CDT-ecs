@@ -3,11 +3,13 @@ package notify
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/clawpai/CDT-ecs/internal/app"
 	"github.com/libdns/alidns"
 	"github.com/libdns/huaweicloud"
 	"github.com/libdns/libdns"
@@ -26,9 +28,10 @@ func SyncA(ctx context.Context, provider, id, secret, zoneID, zone, host string,
 		return fmt.Errorf("请检查解析域名和凭据")
 	}
 	unique := []string{}
-	for _, ip := range ips {
+	for _, rawIP := range ips {
+		ip := strings.TrimSpace(rawIP)
 		addr, e := netip.ParseAddr(ip)
-		if e != nil || !addr.Is4() || addr.IsPrivate() || !addr.IsGlobalUnicast() {
+		if e != nil || !addr.Is4() || !app.IsPublicRoutableIP(net.IP(addr.AsSlice())) {
 			return fmt.Errorf("解析目标必须是公网 IPv4")
 		}
 		if !slices.Contains(unique, ip) {

@@ -12,6 +12,8 @@ import (
 )
 
 func TestRemoteDestinations(t *testing.T) {
+	app.SetAllowLoopbackForTest(true)
+	t.Cleanup(func() { app.SetAllowLoopbackForTest(false) })
 	for _, provider := range []string{"webdav", "s3"} {
 		t.Run(provider, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

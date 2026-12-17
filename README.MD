@@ -341,7 +341,7 @@ curl -fsS http://127.0.0.1:43211/readyz
 | `ECS_COOKIE_SECURE` | `0` | 全站启用 HTTPS 访问时建议设为 `1` |
 | `ECS_SETUP_TOKEN` | 自动随机生成 | 首次部署初始化口令（仅未初始化前生效，可在 `docker logs` 查看） |
 | `ECS_MONITOR_INTERVAL` | `60` | 后台主巡检周期（秒，最低 `30`），可在面板设置 `0–59` 秒错峰起始偏移 |
-| `ECS_TRUSTED_PROXIES` | 内网与回环网段 | 允许解析 `X-Forwarded-*` 头的受信任反向代理 IP/CIDR（逗号分隔） |
+| `ECS_TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | 允许解析 `X-Forwarded-*` 头的受信任反向代理 IP/CIDR（逗号分隔） |
 
 ---
 

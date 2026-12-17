@@ -15,23 +15,55 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 // RPCClient implements Alibaba Cloud's common RPC signing protocol. Keeping it
 // here avoids coupling the controller to a large SDK and makes requests easy
 // to fake in tests.
 type RPCClient struct {
-	HTTPClient *http.Client
-	Endpoint   string
-	Version    string
-	Product    string
-	AccessKey  string
-	Secret     string
+	HTTPClient      *http.Client
+	Endpoint        string
+	Version         string
+	Product         string
+	AccessKey       string
+	Secret          string
+	defaultEndpoint string
+	defaultPrefix   string
+	initErr         error
+}
+
+func (c *RPCClient) hasCustomEndpoint() bool {
+	return c != nil && c.Endpoint != "" && c.Endpoint != c.defaultEndpoint
+}
+
+func (c *RPCClient) resolveEndpoint(params map[string]string) (string, error) {
+	if c == nil || c.AccessKey == "" || c.Secret == "" {
+		return "", fmt.Errorf("cloud client is not configured")
+	}
+	if !c.hasCustomEndpoint() {
+		if c.initErr != nil {
+			return "", c.initErr
+		}
+		if region, ok := params["RegionId"]; ok {
+			if !app.ValidRegionID(region) {
+				return "", fmt.Errorf("无效的阿里云地域标识: %q", region)
+			}
+			if c.defaultPrefix != "" {
+				return "https://" + c.defaultPrefix + "." + strings.TrimSpace(region) + ".aliyuncs.com/", nil
+			}
+		}
+	}
+	if c.Endpoint == "" {
+		return "", fmt.Errorf("cloud client is not configured")
+	}
+	return c.Endpoint, nil
 }
 
 func (c *RPCClient) Call(ctx context.Context, action string, params map[string]string) (map[string]any, error) {
-	if c == nil || c.Endpoint == "" || c.AccessKey == "" || c.Secret == "" {
-		return nil, fmt.Errorf("cloud client is not configured")
+	if _, err := c.resolveEndpoint(params); err != nil {
+		return nil, err
 	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -67,8 +99,9 @@ func rpcActionRetryable(action string) bool {
 }
 
 func (c *RPCClient) callOnce(ctx context.Context, action string, params map[string]string) (map[string]any, error) {
-	if c == nil || c.Endpoint == "" || c.AccessKey == "" || c.Secret == "" {
-		return nil, fmt.Errorf("cloud client is not configured")
+	endpoint, err := c.resolveEndpoint(params)
+	if err != nil {
+		return nil, err
 	}
 	values := url.Values{}
 	values.Set("AccessKeyId", c.AccessKey)
@@ -103,21 +136,29 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 	values.Set("Signature", base64.StdEncoding.EncodeToString(h.Sum(nil)))
 
 	var req *http.Request
-	var err error
 	if method == http.MethodPost {
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, strings.NewReader(values.Encode()))
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(values.Encode()))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
 	} else {
-		req, err = http.NewRequestWithContext(ctx, http.MethodGet, c.Endpoint+"?"+values.Encode(), nil)
+		req, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+values.Encode(), nil)
 	}
 	if err != nil {
-		return nil, err
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) && requestErr.Err != nil {
+			return nil, fmt.Errorf("%s: %w", action, requestErr.Err)
+		}
+		return nil, fmt.Errorf("%s: invalid request", action)
 	}
 	client := c.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -130,6 +171,10 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("%s: unexpected redirect response (HTTP %d)", action, resp.StatusCode)
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, err

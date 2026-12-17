@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 var ErrInvalidLogQuery = errors.New("invalid log query")
@@ -94,6 +96,7 @@ func (s *Store) QueryLogs(ctx context.Context, query LogQuery) (LogPage, error) 
 			rows.Close()
 			return page, err
 		}
+		record.Message = app.RedactLogMessage(record.Message)
 		record.Time = time.Unix(record.CreatedAt, 0).Format("2006-01-02 15:04:05")
 		page.Data = append(page.Data, record)
 	}
@@ -121,6 +124,7 @@ func (s *Store) QueryLogs(ctx context.Context, query LogQuery) (LogPage, error) 
 		return page, err
 	}
 	if err == nil {
+		heartbeat.Message = app.RedactLogMessage(heartbeat.Message)
 		heartbeat.Time = time.Unix(heartbeat.CreatedAt, 0).Format("2006-01-02 15:04:05")
 		page.LastHeartbeat = &heartbeat
 	}

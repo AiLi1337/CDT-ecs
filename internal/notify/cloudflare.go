@@ -8,9 +8,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 type CloudflareClient struct {
@@ -23,11 +26,16 @@ type CloudflareClient struct {
 
 func NewCloudflareClient(token, zoneID, zoneName string) *CloudflareClient {
 	return &CloudflareClient{
-		Token:      strings.TrimSpace(token),
-		ZoneID:     strings.TrimSpace(zoneID),
-		ZoneName:   normalizeDomain(zoneName),
-		BaseURL:    "https://api.cloudflare.com/client/v4",
-		HTTPClient: &http.Client{Timeout: 15 * time.Second},
+		Token:    strings.TrimSpace(token),
+		ZoneID:   strings.TrimSpace(zoneID),
+		ZoneName: normalizeDomain(zoneName),
+		BaseURL:  "https://api.cloudflare.com/client/v4",
+		HTTPClient: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -320,8 +328,8 @@ func (c *CloudflareClient) validate(name, address string) error {
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("Cloudflare 记录名不能为空")
 	}
-	ip := net.ParseIP(strings.TrimSpace(address))
-	if ip == nil || ip.To4() == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+	addr, err := netip.ParseAddr(strings.TrimSpace(address))
+	if err != nil || !addr.Is4() || !app.IsPublicRoutableIP(net.IP(addr.AsSlice())) {
 		return fmt.Errorf("公网 IP 为空或不是公网 IPv4")
 	}
 	return nil

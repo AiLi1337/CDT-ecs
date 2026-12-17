@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -99,7 +100,73 @@ func (s *Store) SetProbeNetMode(accountID int64, netMode string) (*app.TrafficPr
 	return s.GetProbeByAccount(accountID)
 }
 
+func sanitizeProbeIface(iface string) string {
+	iface = strings.TrimSpace(iface)
+	if iface == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range iface {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == ':' {
+			b.WriteRune(r)
+			count++
+			if count >= 32 {
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
+func sanitizeProbeHostname(hostname string) string {
+	hostname = strings.TrimSpace(hostname)
+	if hostname == "" {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range hostname {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+		count++
+		if count >= 128 {
+			break
+		}
+	}
+	return b.String()
+}
+
+func normalizeProbeSource(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "vnstat":
+		return "vnstat"
+	default:
+		return "procfs"
+	}
+}
+
+func validBillingMonth(month string) bool {
+	if len(month) != 7 || month[4] != '-' {
+		return false
+	}
+	for i := 0; i < 7; i++ {
+		if i == 4 {
+			continue
+		}
+		if month[i] < '0' || month[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) SetProbeCalibrationOffset(accountID int64, offsetBytes float64) (*app.TrafficProbe, error) {
+	if math.IsNaN(offsetBytes) || math.IsInf(offsetBytes, 0) {
+		return nil, fmt.Errorf("探针数值无效")
+	}
 	if offsetBytes < 0 {
 		offsetBytes = 0
 	}
@@ -113,6 +180,9 @@ func (s *Store) SetProbeCalibrationOffset(accountID int64, offsetBytes float64) 
 		monthly = 0
 	}
 	peak := monthly + offsetBytes
+	if math.IsNaN(peak) || math.IsInf(peak, 0) {
+		return nil, fmt.Errorf("探针数值无效")
+	}
 	_, err = s.DB.Exec(`UPDATE traffic_probes SET billing_month=?,monthly_bytes=?,calibration_offset_bytes=?,peak_bytes=?,updated_at=? WHERE account_id=?`,
 		month, monthly, offsetBytes, peak, time.Now().Unix(), accountID)
 	if err != nil {
@@ -121,7 +191,7 @@ func (s *Store) SetProbeCalibrationOffset(accountID int64, offsetBytes float64) 
 	return s.GetProbeByAccount(accountID)
 }
 
-const probeSelectCols = `id,account_id,instance_id,token_hash,token_encrypted,enabled,COALESCE(net_mode,'eip'),iface,billing_month,tx_bytes,rx_bytes,monthly_bytes,COALESCE(peak_bytes,0),calibration_offset_bytes,last_rate_bps,hostname,source,last_report_at,created_at,updated_at`
+const probeSelectCols = `id,account_id,COALESCE(instance_id,''),token_hash,token_encrypted,COALESCE(enabled,1),COALESCE(net_mode,'eip'),COALESCE(iface,''),COALESCE(billing_month,''),COALESCE(tx_bytes,0),COALESCE(rx_bytes,0),COALESCE(monthly_bytes,0),COALESCE(peak_bytes,0),COALESCE(calibration_offset_bytes,0),COALESCE(last_rate_bps,0),COALESCE(hostname,''),COALESCE(source,''),COALESCE(last_report_at,0),created_at,updated_at`
 
 func (s *Store) GetProbeByAccount(accountID int64) (*app.TrafficProbe, error) {
 	row := s.DB.QueryRow(`SELECT `+probeSelectCols+` FROM traffic_probes WHERE account_id=? LIMIT 1`, accountID)
@@ -167,9 +237,20 @@ func (s *Store) DeleteProbe(accountID int64) error {
 }
 
 func (s *Store) RecordProbeReport(accountID int64, month, iface, hostname, source string, txBytes, rxBytes, rateBps float64, now time.Time) (*app.TrafficProbe, error) {
+	for _, v := range []float64{txBytes, rxBytes, rateBps} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("探针数值无效")
+		}
+	}
+	month = strings.TrimSpace(month)
 	if month == "" {
 		month = app.BillingNow(now).Format("2006-01")
+	} else if !validBillingMonth(month) {
+		return nil, fmt.Errorf("探针数值无效")
 	}
+	iface = sanitizeProbeIface(iface)
+	hostname = sanitizeProbeHostname(hostname)
+	source = normalizeProbeSource(source)
 	if txBytes < 0 {
 		txBytes = 0
 	}
@@ -201,6 +282,9 @@ func (s *Store) RecordProbeReport(accountID int64, month, iface, hostname, sourc
 		// Agent counter reset (e.g. VM reboot or vnstat reset): preserve prior bytes as offset.
 		offset += existing.MonthlyBytes - monthlyBytes
 	}
+	if math.IsNaN(monthlyBytes+offset) || math.IsInf(monthlyBytes+offset, 0) {
+		return nil, fmt.Errorf("探针数值无效")
+	}
 	if monthlyBytes+offset > peak {
 		peak = monthlyBytes + offset
 	}
@@ -215,6 +299,9 @@ func (s *Store) RecordProbeReport(accountID int64, month, iface, hostname, sourc
 // CalibrateProbe raises calibration_offset_bytes if official cloud CDT/CMS
 // reports higher traffic than the probe (e.g., probe was installed mid-month).
 func (s *Store) CalibrateProbe(accountID int64, month string, cloudBytes float64) error {
+	if math.IsNaN(cloudBytes) || math.IsInf(cloudBytes, 0) {
+		return fmt.Errorf("探针数值无效")
+	}
 	p, err := s.GetProbeByAccount(accountID)
 	if err != nil || p == nil || !p.Enabled || p.BillingMonth != month {
 		return err

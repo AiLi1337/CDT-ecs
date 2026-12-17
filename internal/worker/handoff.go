@@ -48,8 +48,8 @@ func probeService(ctx context.Context, addr string, port int) error {
 	if port == 0 {
 		return nil
 	}
-	ip := net.ParseIP(addr)
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || port < 1 || port > 65535 {
+	ip := net.ParseIP(strings.TrimSpace(addr))
+	if !app.IsPublicRoutableIP(ip) || port < 1 || port > 65535 {
 		return fmt.Errorf("业务检查需要实例的公网地址及有效端口")
 	}
 	d := net.Dialer{Timeout: 3 * time.Second}

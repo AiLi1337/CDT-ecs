@@ -1114,6 +1114,7 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
               <div class="sub-glass stack">
                 <div class="fw-700">导出加密备份</div>
                 <div class="field"><label class="field-label">加密密码（至少 8 位）</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="password" v-model="backupState.exportPassword"></div>
+                <div v-if="config.password_login_enabled !== false" class="field"><label class="field-label">当前管理员密码（会话超 15 分钟必填）</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="password" autocomplete="current-password" v-model="backupCurrentPassword" placeholder="验证当前管理员密码"></div>
                 <button class="btn btn-primary" :disabled="backupState.busy" @click="createBackup"><sticker name="download"></sticker>下载 .ecsbkp 文件</button>
               </div>
               <div class="sub-glass stack">

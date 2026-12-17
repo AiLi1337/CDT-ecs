@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -65,14 +66,25 @@ func (s *Store) UpdatePasskeyCredential(credentialID, data string) error {
 	return nil
 }
 
+const maxPasskeyChallenges = 64
+
 func (s *Store) SavePasskeyChallenge(id, kind, sessionID, data string, ttl time.Duration) error {
 	sealed, err := s.Seal(data)
 	if err != nil {
 		return err
 	}
+	storedSessionID := strings.TrimSpace(sessionID)
+	if storedSessionID != "" {
+		storedSessionID = hashToken(storedSessionID)
+	}
 	now := time.Now()
-	_, err = s.DB.Exec(`INSERT INTO passkey_challenges(id,kind,session_id,session_data,created_at,expires_at) VALUES(?,?,?,?,?,?)`, id, kind, sessionID, sealed, now.Unix(), now.Add(ttl).Unix())
-	return err
+	_, _ = s.DB.Exec(`DELETE FROM passkey_challenges WHERE expires_at < ?`, now.Unix())
+	if _, err = s.DB.Exec(`INSERT INTO passkey_challenges(id,kind,session_id,session_data,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		id, kind, storedSessionID, sealed, now.Unix(), now.Add(ttl).Unix()); err != nil {
+		return err
+	}
+	_, _ = s.DB.Exec(`DELETE FROM passkey_challenges WHERE id NOT IN (SELECT id FROM passkey_challenges ORDER BY expires_at DESC, rowid DESC LIMIT ?)`, maxPasskeyChallenges)
+	return nil
 }
 
 // ConsumePasskeyChallenge makes every WebAuthn ceremony one-time use, even if
@@ -84,9 +96,18 @@ func (s *Store) ConsumePasskeyChallenge(id, kind, sessionID string) (string, boo
 	}
 	defer tx.Rollback()
 
+	rawSessionID := strings.TrimSpace(sessionID)
+	hashedSessionID := rawSessionID
+	if rawSessionID != "" {
+		hashedSessionID = hashToken(rawSessionID)
+	}
+
 	var data string
 	var expiresAt int64
-	err = tx.QueryRow(`SELECT session_data,expires_at FROM passkey_challenges WHERE id=? AND kind=? AND session_id=?`, id, kind, sessionID).Scan(&data, &expiresAt)
+	err = tx.QueryRow(`SELECT session_data,expires_at FROM passkey_challenges WHERE id=? AND kind=? AND session_id=?`, id, kind, hashedSessionID).Scan(&data, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) && rawSessionID != "" {
+		err = tx.QueryRow(`SELECT session_data,expires_at FROM passkey_challenges WHERE id=? AND kind=? AND session_id=?`, id, kind, rawSessionID).Scan(&data, &expiresAt)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}

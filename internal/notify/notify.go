@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -16,13 +17,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/clawpai/CDT-ecs/internal/app"
 	"golang.org/x/net/proxy"
 )
 
 type TelegramClient struct {
-	Token      string
-	BaseURL    string
-	HTTPClient *http.Client
+	Token        string
+	BaseURL      string
+	HTTPClient   *http.Client
+	proxySecrets []string
 }
 
 type TelegramResponse struct {
@@ -31,31 +34,166 @@ type TelegramResponse struct {
 	Result      json.RawMessage `json:"result"`
 }
 
+type safeDialer struct{}
+
+func (safeDialer) Dial(network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return app.SafeDialContext(ctx, network, addr)
+}
+
+func (safeDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return app.SafeDialContext(ctx, network, addr)
+}
+
+func sanitizeTransportError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		err = ue.Err
+	}
+	msg := redactSecrets(app.RedactLogMessage(err.Error()), secrets...)
+	return errors.New(msg)
+}
+
 func NewTelegramClient(token, proxyType, customURL, proxyHost, proxyPort, proxyUser, proxyPass string) (*TelegramClient, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, fmt.Errorf("Telegram token 不能为空")
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	if proxyType == "custom" && strings.TrimSpace(customURL) != "" {
-		base := strings.TrimRight(customURL, "/")
-		return &TelegramClient{Token: token, BaseURL: base, HTTPClient: client}, nil
-	}
-	if proxyType == "socks5" && proxyHost != "" && proxyPort != "" {
-		dialer, err := proxy.SOCKS5("tcp", net.JoinHostPort(proxyHost, proxyPort), auth(proxyUser, proxyPass), &net.Dialer{Timeout: 15 * time.Second})
-		if err != nil {
-			return nil, err
+	mode := strings.ToLower(strings.TrimSpace(proxyType))
+	switch mode {
+	case "", "none":
+		return &TelegramClient{
+			Token:      token,
+			BaseURL:    "https://api.telegram.org",
+			HTTPClient: app.NewSafeHTTPClient(30*time.Second, false),
+		}, nil
+	case "url", "custom":
+		rawCustom := strings.TrimSpace(customURL)
+		if rawCustom == "" {
+			return nil, fmt.Errorf("Telegram 反代地址不能为空")
 		}
-		client.Transport = &http.Transport{
+		parsedU, err := app.ValidateOutboundURL(rawCustom, true)
+		if err != nil {
+			return nil, fmt.Errorf("Telegram 反代地址无效: %w", err)
+		}
+		if parsedU.User != nil || parsedU.RawQuery != "" || parsedU.Fragment != "" {
+			return nil, fmt.Errorf("Telegram 反代地址格式无效")
+		}
+		base := strings.TrimRight(parsedU.String(), "/")
+		return &TelegramClient{
+			Token:      token,
+			BaseURL:    base,
+			HTTPClient: app.NewSafeHTTPClient(30*time.Second, false),
+		}, nil
+	case "http":
+		host := strings.TrimSpace(proxyHost)
+		portStr := strings.TrimSpace(proxyPort)
+		var proxyU *url.URL
+		if host == "" && strings.TrimSpace(customURL) != "" {
+			u, err := app.ValidateOutboundURL(customURL, true)
+			if err != nil {
+				return nil, fmt.Errorf("Telegram HTTP 代理地址无效: %w", err)
+			}
+			if p := u.Port(); p != "" {
+				if n, pErr := strconv.Atoi(p); pErr != nil || n < 1 || n > 65535 {
+					return nil, fmt.Errorf("Telegram HTTP 代理端口无效")
+				}
+			}
+			if u.User == nil && (strings.TrimSpace(proxyUser) != "" || proxyPass != "") {
+				u.User = url.UserPassword(strings.TrimSpace(proxyUser), proxyPass)
+			}
+			proxyU = u
+		} else {
+			if host == "" || portStr == "" {
+				return nil, fmt.Errorf("Telegram HTTP 代理主机和端口不能为空")
+			}
+			if strings.ContainsAny(host, "/?#@ \t\r\n") {
+				return nil, fmt.Errorf("Telegram HTTP 代理主机无效")
+			}
+			portNum, err := strconv.Atoi(portStr)
+			if err != nil || portNum < 1 || portNum > 65535 {
+				return nil, fmt.Errorf("Telegram HTTP 代理端口无效")
+			}
+			u, err := app.ValidateOutboundURL("http://"+net.JoinHostPort(host, strconv.Itoa(portNum)), true)
+			if err != nil {
+				return nil, fmt.Errorf("Telegram HTTP 代理地址无效: %w", err)
+			}
+			if strings.TrimSpace(proxyUser) != "" || proxyPass != "" {
+				u.User = url.UserPassword(strings.TrimSpace(proxyUser), proxyPass)
+			}
+			proxyU = u
+		}
+		transport := &http.Transport{
+			Proxy:                 http.ProxyURL(proxyU),
+			DialContext:           app.SafeDialContext,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+		}
+		httpClient := &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		return &TelegramClient{
+			Token:        token,
+			BaseURL:      "https://api.telegram.org",
+			HTTPClient:   httpClient,
+			proxySecrets: []string{proxyPass},
+		}, nil
+	case "socks5":
+		host := strings.TrimSpace(proxyHost)
+		portStr := strings.TrimSpace(proxyPort)
+		if host == "" || portStr == "" {
+			return nil, fmt.Errorf("Telegram SOCKS5 代理主机和端口不能为空")
+		}
+		if strings.ContainsAny(host, "/?#@ \t\r\n") {
+			return nil, fmt.Errorf("Telegram SOCKS5 代理主机无效")
+		}
+		portNum, err := strconv.Atoi(portStr)
+		if err != nil || portNum < 1 || portNum > 65535 {
+			return nil, fmt.Errorf("Telegram SOCKS5 代理端口无效")
+		}
+		if _, err := app.ValidateOutboundURL("http://"+net.JoinHostPort(host, strconv.Itoa(portNum)), true); err != nil {
+			return nil, fmt.Errorf("Telegram SOCKS5 代理地址无效: %w", err)
+		}
+		dialer, err := proxy.SOCKS5("tcp", net.JoinHostPort(host, strconv.Itoa(portNum)), auth(proxyUser, proxyPass), safeDialer{})
+		if err != nil {
+			return nil, sanitizeTransportError(err, proxyPass)
+		}
+		transport := &http.Transport{
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 				if cd, ok := dialer.(proxy.ContextDialer); ok {
 					return cd.DialContext(ctx, network, address)
 				}
 				return dialer.Dial(network, address)
 			},
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
 		}
+		httpClient := &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		return &TelegramClient{
+			Token:        token,
+			BaseURL:      "https://api.telegram.org",
+			HTTPClient:   httpClient,
+			proxySecrets: []string{proxyPass},
+		}, nil
+	default:
+		return nil, fmt.Errorf("不支持的 Telegram 代理类型: %s", proxyType)
 	}
-	return &TelegramClient{Token: token, BaseURL: "https://api.telegram.org", HTTPClient: client}, nil
 }
 
 func auth(user, password string) *proxy.Auth {
@@ -66,26 +204,30 @@ func auth(user, password string) *proxy.Auth {
 }
 
 func (c *TelegramClient) Call(ctx context.Context, method string, values url.Values) (TelegramResponse, error) {
-	if c == nil || c.Token == "" {
+	if c == nil || strings.TrimSpace(c.Token) == "" {
 		return TelegramResponse{}, fmt.Errorf("Telegram token 不能为空")
 	}
+	secrets := append([]string{c.Token}, c.proxySecrets...)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/bot"+c.Token+"/"+method, strings.NewReader(values.Encode()))
 	if err != nil {
-		return TelegramResponse{}, err
+		return TelegramResponse{}, sanitizeTransportError(err, secrets...)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	httpClient := c.HTTPClient
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = app.NewSafeHTTPClient(30*time.Second, false)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return TelegramResponse{}, err
+		return TelegramResponse{}, sanitizeTransportError(err, secrets...)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return TelegramResponse{}, err
+		return TelegramResponse{}, sanitizeTransportError(err, secrets...)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return TelegramResponse{}, fmt.Errorf("Telegram 返回重定向 HTTP %d，已拒绝跟随", resp.StatusCode)
 	}
 	var result TelegramResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -95,7 +237,7 @@ func (c *TelegramClient) Call(ctx context.Context, method string, values url.Val
 		if resp.StatusCode == http.StatusNotFound && strings.EqualFold(strings.TrimSpace(result.Description), "Not Found") {
 			return result, fmt.Errorf("Telegram Bot Token 无效或机器人不存在（API 返回 404 Not Found）")
 		}
-		return result, fmt.Errorf("Telegram: %s", result.Description)
+		return result, fmt.Errorf("Telegram: %s", redactSecrets(app.RedactLogMessage(result.Description), secrets...))
 	}
 	return result, nil
 }
@@ -152,8 +294,12 @@ func (c *TelegramClient) GetUpdates(ctx context.Context, offset int64) ([]map[st
 }
 
 func Webhook(ctx context.Context, endpoint, method, contentType string, headers map[string]string, body any) error {
+	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		return fmt.Errorf("webhook URL 不能为空")
+	}
+	if _, err := app.ValidateOutboundURL(endpoint, true); err != nil {
+		return err
 	}
 	var data []byte
 	var err error
@@ -173,7 +319,7 @@ func Webhook(ctx context.Context, endpoint, method, contentType string, headers 
 	}
 	req, err := http.NewRequestWithContext(ctx, methodOrDefault(method), endpoint, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return sanitizeTransportError(err)
 	}
 	if contentType == "" || strings.EqualFold(contentType, "json") {
 		req.Header.Set("Content-Type", "application/json")
@@ -183,12 +329,15 @@ func Webhook(ctx context.Context, endpoint, method, contentType string, headers 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := app.NewSafeHTTPClient(10*time.Second, false).Do(req)
 	if err != nil {
-		return err
+		return sanitizeTransportError(err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("webhook 返回重定向 HTTP %d，已拒绝跟随", resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("webhook 返回 HTTP %d", resp.StatusCode)
 	}
@@ -218,6 +367,9 @@ func Email(ctx context.Context, host string, port int, username, password, from,
 	if host == "" || to == "" {
 		return fmt.Errorf("SMTP host/收件人不能为空")
 	}
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("SMTP 端口无效")
+	}
 	if port == 0 {
 		port = 465
 	}
@@ -242,24 +394,26 @@ func Email(ctx context.Context, host string, port int, username, password, from,
 		defer cancel()
 	}
 
-	netDialer := &net.Dialer{Timeout: 15 * time.Second}
-	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-	var conn net.Conn
-	var err error
-	secureMode := strings.ToLower(strings.TrimSpace(secure))
-	if secureMode == "ssl" {
-		tlsDialer := &tls.Dialer{NetDialer: netDialer, Config: tlsConfig}
-		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
-	} else {
-		conn, err = netDialer.DialContext(ctx, "tcp", addr)
-	}
+	rawConn, err := app.SafeDialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+		_ = rawConn.SetDeadline(deadline)
 	} else {
-		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+	}
+
+	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	secureMode := strings.ToLower(strings.TrimSpace(secure))
+	var conn net.Conn = rawConn
+	if secureMode == "ssl" {
+		tlsConn := tls.Client(rawConn, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+			return err
+		}
+		conn = tlsConn
 	}
 
 	client, err := smtp.NewClient(conn, host)
@@ -270,16 +424,20 @@ func Email(ctx context.Context, host string, port int, username, password, from,
 	defer client.Close()
 
 	if secureMode != "ssl" && secureMode != "none" {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(tlsConfig); err != nil {
-				return err
-			}
+		ok, _ := client.Extension("STARTTLS")
+		if !ok {
+			_ = client.Close()
+			return fmt.Errorf("SMTP 服务器不支持 STARTTLS 加密，已拒绝明文发送凭据")
+		}
+		if err := client.StartTLS(tlsConfig); err != nil {
+			_ = client.Close()
+			return err
 		}
 	}
 	if username != "" || password != "" {
 		if ok, _ := client.Extension("AUTH"); ok {
 			if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
-				return err
+				return fmt.Errorf("SMTP 认证失败: %s", redactSecrets(app.RedactLogMessage(err.Error()), password))
 			}
 		}
 	}
@@ -364,6 +522,9 @@ func Bark(ctx context.Context, serverURL, deviceKey, group, sound, basicUser, ba
 	if key == "" {
 		return fmt.Errorf("Bark Device Key 不能为空")
 	}
+	if _, err := app.ValidateOutboundURL(baseURL, true); err != nil {
+		return err
+	}
 	if strings.TrimSpace(group) == "" {
 		group = "ECS控制台"
 	}
@@ -382,18 +543,21 @@ func Bark(ctx context.Context, serverURL, deviceKey, group, sound, basicUser, ba
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/push", bytes.NewReader(raw))
 	if err != nil {
-		return fmt.Errorf("构建 Bark 请求失败: %s", redactSecrets(err.Error(), key, basicPass))
+		return fmt.Errorf("构建 Bark 请求失败: %s", sanitizeTransportError(err, key, basicPass))
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	if strings.TrimSpace(basicUser) != "" || basicPass != "" {
 		req.SetBasicAuth(strings.TrimSpace(basicUser), basicPass)
 	}
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	resp, err := app.NewSafeHTTPClient(12*time.Second, false).Do(req)
 	if err != nil {
-		return fmt.Errorf("请求 Bark 服务失败: %s", redactSecrets(err.Error(), key, basicPass))
+		return fmt.Errorf("请求 Bark 服务失败: %s", sanitizeTransportError(err, key, basicPass))
 	}
 	defer resp.Body.Close()
 	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("Bark 服务返回重定向 HTTP %d，已拒绝跟随", resp.StatusCode)
+	}
 	var parsed struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -404,14 +568,14 @@ func Bark(ctx context.Context, serverURL, deviceKey, group, sound, basicUser, ba
 		if detail == "" {
 			detail = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return fmt.Errorf("Bark 返回错误: %s", redactSecrets(detail, key, basicPass))
+		return fmt.Errorf("Bark 返回错误: %s", redactSecrets(app.RedactLogMessage(detail), key, basicPass))
 	}
 	if hasJSON && parsed.Code != 0 && parsed.Code != 200 {
 		detail := strings.TrimSpace(parsed.Message)
 		if detail == "" {
 			detail = fmt.Sprintf("code=%d", parsed.Code)
 		}
-		return fmt.Errorf("Bark 推送被拒绝: %s", redactSecrets(detail, key, basicPass))
+		return fmt.Errorf("Bark 推送被拒绝: %s", redactSecrets(app.RedactLogMessage(detail), key, basicPass))
 	}
 	return nil
 }

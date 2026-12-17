@@ -358,7 +358,7 @@
         const id=createModal.taskId;
         createModal.busy=true;
         try {
-          const r=await API.getJSON('get_ecs_create_task',{taskId:id});
+          const r=await API.postJSON('consume_ecs_create_task',{taskId:id});
           if(createModal.taskId===id){createModal.task=r.data;createModal.consumed=true;createModal.showPassword=true}
         } catch(e){notifyToast(e.message,'error')}
         finally{createModal.busy=false}
@@ -773,7 +773,7 @@
       const handleLogoutLocal = () => {
         loggedIn.value = false;
         newKeyForm.createdRawKey='';tasks.open=false;tasks.items=[];
-        backupState.exportPassword='';backupState.restorePassword='';backupState.restoreFile=null;
+        backupState.exportPassword='';backupCurrentPassword.value='';backupState.restorePassword='';backupState.restoreFile=null;
         sim.result=null;poolKey.value='';activity.value=[];readError.value='';
         Object.assign(overviewCharts,{history_24h:[],history_30d:[],account_bars:[]});
         activeTab.value='dashboard';settingsSubTab.value='protection';
@@ -1392,7 +1392,16 @@
         try {
           const res = await API.postJSON('get_vnc_url', { accountId: inst.id });
           if (res.url) {
-            window.open(res.url, '_blank', 'noopener,noreferrer');
+            let u;
+            try {
+              u = new URL(res.url);
+            } catch (_) {
+              throw new Error('VNC 连接地址格式无效');
+            }
+            if (u.protocol !== 'https:' || u.hostname !== 'g.alicdn.com') {
+              throw new Error('不受信任的 VNC 连接地址');
+            }
+            window.open(u.toString(), '_blank', 'noopener,noreferrer');
             notifyToast('已在新窗口打开阿里云 Web VNC', 'success', 2500);
           }
         } catch (err) {
@@ -2475,6 +2484,7 @@
         }
       };
 
+      const backupCurrentPassword = ref('');
       const backupState = reactive({ exportPassword: '', restorePassword: '', restoreFile: null, busy: false });
       const createBackup = async () => {
         if ((backupState.exportPassword || '').length < 8) {
@@ -2482,9 +2492,13 @@
         }
         backupState.busy = true;
         try {
+          const payload = { password: backupState.exportPassword };
+          if (config.value.password_login_enabled !== false && backupCurrentPassword.value) {
+            payload.current_password = backupCurrentPassword.value;
+          }
           const res = await API.request('index.php?action=create_backup', {
             method: 'POST',
-            body: JSON.stringify({ password: backupState.exportPassword })
+            body: JSON.stringify(payload)
           });
           if (!res.ok) {
             const err = await res.json().catch(() => ({}));
@@ -2500,6 +2514,7 @@
           a.click();
           URL.revokeObjectURL(a.href);
           backupState.exportPassword = '';
+          backupCurrentPassword.value = '';
           notifyToast('加密备份文件已导出', 'success');
         } catch (err) {
           notifyToast(err.message, 'error');
@@ -2765,7 +2780,7 @@
         // settings & keys & sessions & backup
         savingSettings, saveSystemSettings, testingChannel, testNotification, insertWebhookVar,
         newKeyForm, createAPIKey, revokeAPIKey, revokeSession, revokeOtherSessions,
-        uploadLogoFile, backupState, createBackup, restoreBackup
+        uploadLogoFile, backupCurrentPassword, backupState, createBackup, restoreBackup
       };
     }
   });

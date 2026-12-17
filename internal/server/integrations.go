@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -37,13 +36,28 @@ func (s *Server) validateIntegrations(data map[string]any) error {
 		default:
 			return fmt.Errorf("不支持该 DNS 服务商")
 		}
+		for _, p := range []string{"alidns", "dnspod", "huawei"} {
+			if cfg, hasCfg := dns[p].(map[string]any); hasCfg {
+				savedSec := s.Store.GetSetting("ddns_secret_"+p, "")
+				savedID := s.Store.GetSetting("ddns_id_"+p, "")
+				inID := stringValue(cfg["id"])
+				if keepsStoredSecret(cfg, "secret", savedSec) && inID != savedID {
+					return fmt.Errorf("更改 DNS 账号时需重新输入密钥")
+				}
+			}
+		}
+		if cf, hasCF := dns["cloudflare"].(map[string]any); hasCF {
+			savedCFToken := s.Store.GetSetting("ddns_cf_token", "")
+			savedZone := s.Store.GetSetting("ddns_cf_zone_id", "")
+			inZone := stringValue(cf["zone_id"])
+			if keepsStoredSecret(cf, "token", savedCFToken) && savedZone != "" && inZone != savedZone {
+				return fmt.Errorf("更改 Cloudflare Zone ID 时需重新输入 API Token")
+			}
+		}
 		if truthy(dns["enabled"]) && provider != "cloudflare" {
 			cfg, _ := dns[provider].(map[string]any)
 			if stringValue(cfg["id"]) == "" || stringValue(cfg["secret"]) == "" || stringValue(dns["domain"]) == "" {
 				return fmt.Errorf("请填写 DNS 域名和独立凭据")
-			}
-			if stringValue(cfg["secret"]) == "********" && s.Store.GetSetting("ddns_id_"+provider, "") != stringValue(cfg["id"]) {
-				return fmt.Errorf("更改 DNS 账号时需重新输入密钥")
 			}
 		}
 	}
@@ -55,6 +69,11 @@ func (s *Server) validateIntegrations(data map[string]any) error {
 		if truthy(b["enabled"]) {
 			return target.validate()
 		}
+		if strings.TrimSpace(target.URL) != "" {
+			if _, err := app.ValidateOutboundURL(target.URL, false); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -65,8 +84,10 @@ func (s *Server) backupTarget(b map[string]any) (backupDestination, error) {
 	cfg := s.Store.Settings()
 	get := func(k string) string { return stringValue(b[k]) }
 	t := backupDestination{get("provider"), get("url"), get("region"), get("user"), get("secret"), get("password"), get("time")}
-	if t.Secret == "********" {
-		if t.Provider != cfg["backup_provider"] || t.URL != cfg["backup_url"] || t.User != cfg["backup_user"] {
+	savedProvider := fallback(cfg["backup_provider"], "webdav")
+	inProvider := fallback(t.Provider, "webdav")
+	if keepsStoredSecret(b, "secret", cfg["backup_secret"]) {
+		if inProvider != savedProvider || t.URL != cfg["backup_url"] || t.User != cfg["backup_user"] || (inProvider == "s3" && t.Region != cfg["backup_region"]) {
 			return t, fmt.Errorf("修改远端地址或账号后请重新输入存储密钥")
 		}
 		var err error
@@ -89,6 +110,9 @@ func (t backupDestination) validate() error {
 	u, err := url.Parse(t.URL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return fmt.Errorf("备份地址必须是无凭据和查询参数的 HTTPS 目录")
+	}
+	if _, err := app.ValidateOutboundURL(t.URL, false); err != nil {
+		return err
 	}
 	if t.Provider != "webdav" && t.Provider != "s3" {
 		return fmt.Errorf("请选择 WebDAV 或 S3")
@@ -223,13 +247,7 @@ func (s *Server) sendBackup(ctx context.Context, t backupDestination, now time.T
 	if err = s.Store.Snapshot(path); err != nil {
 		return fmt.Errorf("备份快照失败")
 	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return fmt.Errorf("读取临时快照失败")
-	}
-	_, err = db.Exec("PRAGMA secure_delete=ON; DELETE FROM settings WHERE key GLOB 'backup_*'; VACUUM")
-	closeErr := db.Close()
-	if err != nil || closeErr != nil {
+	if err = sanitizeBackupSnapshot(path); err != nil {
 		return fmt.Errorf("无法清理备份目标设置")
 	}
 	data, err := buildBackupArchive(path, s.DataDir, s.Store.EncryptionKey())
@@ -240,7 +258,7 @@ func (s *Server) sendBackup(ctx context.Context, t backupDestination, now time.T
 	if err != nil {
 		return fmt.Errorf("加密失败")
 	}
-	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := app.NewSafeHTTPClient(45*time.Second, false)
 	return t.upload(ctx, client, "ecs-"+now.Format("20060102-150405")+"-"+randomToken(6)+".ecsbkp", blob, now)
 }
 func (s *Server) RunBackups(ctx context.Context) {

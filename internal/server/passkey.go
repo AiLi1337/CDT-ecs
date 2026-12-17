@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/clawpai/CDT-ecs/internal/app"
 	"github.com/go-webauthn/webauthn/protocol"
 	webauthn "github.com/go-webauthn/webauthn/webauthn"
 )
@@ -54,13 +56,33 @@ func (s *Server) passkeyUser() (*adminPasskeyUser, error) {
 
 func (s *Server) passkeyWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
 	host := s.forwardedHost(r)
-	if host == "" {
-		return nil, fmt.Errorf("WebAuthn 请求缺少主机名")
+	var rpID string
+	var origins []string
+
+	if cleanPub, err := validatePublicURL(s.Store.GetSetting("public_url", "")); err == nil && cleanPub != "" {
+		if pu, pErr := url.Parse(cleanPub); pErr == nil && pu.Host != "" {
+			pubRPID := hostWithoutPort(pu.Host)
+			pubOrigin := pu.Scheme + "://" + pu.Host
+			if host == "" || !s.isTrustedProxy(r) || strings.EqualFold(hostWithoutPort(host), pubRPID) {
+				rpID = pubRPID
+				origins = []string{pubOrigin}
+				if host != "" && strings.EqualFold(hostWithoutPort(host), pubRPID) {
+					if reqOrig := s.requestOrigin(r, host); !strings.EqualFold(reqOrig, pubOrigin) {
+						origins = append(origins, reqOrig)
+					}
+				}
+			}
+		}
 	}
 
-	// Use the browser-facing host and protocol forwarded by a trusted reverse proxy.
-	rpID := hostWithoutPort(host)
-	origins := []string{s.requestOrigin(r, host)}
+	if rpID == "" {
+		if host == "" {
+			return nil, fmt.Errorf("WebAuthn 请求缺少主机名")
+		}
+		// Use the browser-facing host and protocol forwarded by a trusted reverse proxy.
+		rpID = hostWithoutPort(host)
+		origins = []string{s.requestOrigin(r, host)}
+	}
 
 	return webauthn.New(&webauthn.Config{
 		RPDisplayName: "ECS 控制台",
@@ -109,7 +131,7 @@ func (s *Server) passkeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusBadRequest, passkeyConfigError(err))
 		return
 	}
-	if err := s.savePasskeyChallenge(w, passkeyRegisterKind, sessionID, session); err != nil {
+	if err := s.savePasskeyChallenge(w, r, passkeyRegisterKind, sessionID, session); err != nil {
 		s.error(w, http.StatusInternalServerError, "Passkey 挑战保存失败")
 		return
 	}
@@ -117,8 +139,9 @@ func (s *Server) passkeyRegisterStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	challengeID := passkeyChallengeID(r)
-	s.clearPasskeyChallenge(w)
+	s.clearPasskeyChallenge(w, r)
 	sessionID := cookieID(r)
 	serialized, ok, err := s.Store.ConsumePasskeyChallenge(challengeID, passkeyRegisterKind, sessionID)
 	if err != nil {
@@ -163,6 +186,15 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) passkeyLoginStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.error(w, http.StatusMethodNotAllowed, "该操作仅支持 POST 请求")
+		return
+	}
+	ip := s.remoteIP(r)
+	if !s.allowRate("passkey_start:ip:"+ip, 20, time.Minute) || !s.allowRate("passkey_start:global", 60, time.Minute) {
+		s.error(w, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
+		return
+	}
 	if s.Store.PasskeyCount() == 0 {
 		s.error(w, http.StatusBadRequest, "尚未设置 Passkey，请先使用密码登录并完成注册")
 		return
@@ -179,7 +211,7 @@ func (s *Server) passkeyLoginStart(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusBadRequest, passkeyConfigError(err))
 		return
 	}
-	if err := s.savePasskeyChallenge(w, passkeyLoginKind, "", session); err != nil {
+	if err := s.savePasskeyChallenge(w, r, passkeyLoginKind, "", session); err != nil {
 		s.error(w, http.StatusInternalServerError, "Passkey 挑战保存失败")
 		return
 	}
@@ -187,13 +219,18 @@ func (s *Server) passkeyLoginStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.error(w, http.StatusMethodNotAllowed, "该操作仅支持 POST 请求")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	ip := s.remoteIP(r)
-	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
+	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 || s.countRate("auth_fail:ip:"+ip, time.Minute) >= 10 || s.countRate("auth_fail:global", time.Minute) >= 40 {
 		s.error(w, http.StatusTooManyRequests, "登录尝试过于频繁")
 		return
 	}
 	challengeID := passkeyChallengeID(r)
-	s.clearPasskeyChallenge(w)
+	s.clearPasskeyChallenge(w, r)
 	serialized, ok, err := s.Store.ConsumePasskeyChallenge(challengeID, passkeyLoginKind, "")
 	if err != nil {
 		s.error(w, http.StatusInternalServerError, "Passkey 挑战读取失败")
@@ -226,6 +263,8 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}, session, r)
 	if err != nil {
 		s.Store.RecordLoginFailure(ip)
+		s.recordRate("auth_fail:ip:"+ip, time.Minute)
+		s.recordRate("auth_fail:global", time.Minute)
 		s.Log.Printf("passkey login failed: %v", err)
 		s.error(w, http.StatusUnauthorized, "Passkey 验证失败，请重试")
 		return
@@ -233,6 +272,8 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	adminUser, ok := validatedUser.(*adminPasskeyUser)
 	if !ok || credential == nil || len(adminUser.credentials) == 0 {
 		s.Store.RecordLoginFailure(ip)
+		s.recordRate("auth_fail:ip:"+ip, time.Minute)
+		s.recordRate("auth_fail:global", time.Minute)
 		s.error(w, http.StatusUnauthorized, "Passkey 验证失败，请重试")
 		return
 	}
@@ -250,7 +291,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	s.json(w, http.StatusOK, map[string]any{"success": true})
 }
 
-func (s *Server) savePasskeyChallenge(w http.ResponseWriter, kind, sessionID string, session *webauthn.SessionData) error {
+func (s *Server) savePasskeyChallenge(w http.ResponseWriter, r *http.Request, kind, sessionID string, session *webauthn.SessionData) error {
 	data, err := json.Marshal(session)
 	if err != nil {
 		return err
@@ -264,15 +305,15 @@ func (s *Server) savePasskeyChallenge(w http.ResponseWriter, kind, sessionID str
 		Value:    id,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   s.CookieSecure,
+		Secure:   s.cookieSecure(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   300,
 	})
 	return nil
 }
 
-func (s *Server) clearPasskeyChallenge(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: passkeyChallengeCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.CookieSecure, SameSite: http.SameSiteLaxMode})
+func (s *Server) clearPasskeyChallenge(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{Name: passkeyChallengeCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.cookieSecure(r), SameSite: http.SameSiteLaxMode})
 }
 
 func passkeyChallengeID(r *http.Request) string {
@@ -295,26 +336,36 @@ func passkeyConfigError(err error) string {
 }
 
 func (s *Server) forwardedHost(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	if s.isTrustedProxy(r) {
-		if host := firstForwardedValue(r.Header.Get("X-Forwarded-Host")); host != "" {
+		if host := firstForwardedValue(r.Header.Get("X-Forwarded-Host")); app.ValidHostHeader(host) {
 			return strings.TrimSpace(host)
 		}
 	}
-	return strings.TrimSpace(r.Host)
+	host := strings.TrimSpace(r.Host)
+	if app.ValidHostHeader(host) {
+		return host
+	}
+	return ""
+}
+
+func (s *Server) requestScheme(r *http.Request) string {
+	if r != nil && s.isTrustedProxy(r) {
+		scheme := strings.ToLower(firstForwardedValue(r.Header.Get("X-Forwarded-Proto")))
+		if scheme == "http" || scheme == "https" {
+			return scheme
+		}
+	}
+	if r != nil && r.TLS != nil {
+		return "https"
+	}
+	return "http"
 }
 
 func (s *Server) requestOrigin(r *http.Request, host string) string {
-	scheme := ""
-	if s.isTrustedProxy(r) {
-		scheme = firstForwardedValue(r.Header.Get("X-Forwarded-Proto"))
-	}
-	if scheme != "http" && scheme != "https" {
-		scheme = "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-	}
-	return scheme + "://" + host
+	return s.requestScheme(r) + "://" + host
 }
 
 func firstForwardedValue(value string) string {

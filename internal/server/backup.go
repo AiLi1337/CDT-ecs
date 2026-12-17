@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,9 +25,10 @@ const (
 	backupPasswordMinBytes = 8
 	backupArchiveMaxBytes  = 64 << 20
 	backupUploadMaxBytes   = 68 << 20
-	backupKDFMemory        = 64 * 1024
-	backupKDFIterations    = 1
-	backupKDFThreads       = 2
+	backupKDFMemory           = 64 * 1024
+	backupKDFIterations       = 3
+	backupLegacyKDFIterations = 1
+	backupKDFThreads          = 2
 	backupSaltSize         = 16
 	backupNonceSize        = 24
 	backupKeySize          = 32
@@ -54,11 +56,50 @@ func validateBackupPassword(password string) error {
 	return nil
 }
 
+func sanitizeBackupSnapshot(snapshotPath string) error {
+	db, err := sql.Open("sqlite", snapshotPath)
+	if err != nil {
+		return fmt.Errorf("读取临时快照失败: %w", err)
+	}
+	const scrubSQL = `PRAGMA secure_delete=ON; DELETE FROM sessions; DELETE FROM passkey_challenges; DELETE FROM telegram_action_tokens; DELETE FROM login_attempts; DELETE FROM settings WHERE key GLOB 'backup_*'; VACUUM;`
+	_, execErr := db.Exec(scrubSQL)
+	closeErr := db.Close()
+	if execErr != nil {
+		return fmt.Errorf("清理快照临时凭据失败: %w", execErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("关闭快照文件失败: %w", closeErr)
+	}
+	return nil
+}
+
 func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	password := stringValue(data["password"])
 	if err := validateBackupPassword(password); err != nil {
 		s.error(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	if s.passwordLoginEnabled() {
+		ip := s.remoteIP(r)
+		if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 || s.countRate("auth_fail:ip:"+ip, time.Minute) >= 10 || s.countRate("auth_fail:global", time.Minute) >= 40 {
+			s.error(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+		curPass := stringValue(data["current_password"])
+		createdAt, ok := s.Store.SessionCreatedAt(cookieID(r))
+		if curPass != "" {
+			if !s.Store.CheckAdminPassword(curPass) {
+				s.Store.RecordLoginFailure(ip)
+				s.recordRate("auth_fail:ip:"+ip, time.Minute)
+				s.recordRate("auth_fail:global", time.Minute)
+				s.error(w, http.StatusForbidden, "当前管理员密码错误")
+				return
+			}
+		} else if !ok || time.Now().Unix()-createdAt > 15*60 {
+			s.error(w, http.StatusForbidden, "会话已超过 15 分钟，导出全量密钥备份请先验证当前管理员密码")
+			return
+		}
 	}
 
 	s.backupMu.Lock()
@@ -75,6 +116,10 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, data map[s
 
 	if err := s.Store.Snapshot(snapshotPath); err != nil {
 		s.error(w, http.StatusInternalServerError, "数据库快照创建失败: "+err.Error())
+		return
+	}
+	if err := sanitizeBackupSnapshot(snapshotPath); err != nil {
+		s.error(w, http.StatusInternalServerError, "数据库快照脱敏失败: "+err.Error())
 		return
 	}
 	archive, err := buildBackupArchive(snapshotPath, s.DataDir, s.Store.EncryptionKey())
@@ -98,10 +143,16 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, data map[s
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+
 	r.Body = http.MaxBytesReader(w, r.Body, backupUploadMaxBytes)
-	if err := r.ParseMultipartForm(backupUploadMaxBytes); err != nil {
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		s.error(w, http.StatusBadRequest, "备份文件过大或格式无效")
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	password := r.FormValue("password")
 	if err := validateBackupPassword(password); err != nil {
@@ -120,8 +171,6 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.backupMu.Lock()
-	defer s.backupMu.Unlock()
 	tmpDir, err := os.MkdirTemp(s.DataDir, ".ecs-restore-*")
 	if err != nil {
 		s.error(w, http.StatusInternalServerError, "无法创建恢复临时目录")
@@ -145,7 +194,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		s.Store.AddLog("warning", "备份已恢复，但 Logo 文件恢复失败: "+logoErr.Error())
 		message += "；Logo 恢复失败"
 	}
-	http.SetCookie(w, &http.Cookie{Name: "ecs_session", MaxAge: -1, Path: "/"})
+	http.SetCookie(w, &http.Cookie{Name: "ecs_session", Value: "", MaxAge: -1, Path: "/", HttpOnly: true, Secure: s.cookieSecure(r), SameSite: http.SameSiteLaxMode})
 	s.json(w, http.StatusOK, map[string]any{"success": true, "message": message})
 }
 
@@ -163,7 +212,7 @@ func buildBackupArchive(snapshotPath, dataDir string, encryptionKey [32]byte) ([
 	}
 	logos := []string{"brand-logo.png", "brand-logo.jpg", "brand-logo.webp"}
 	for _, name := range logos {
-		if _, err := os.Stat(filepath.Join(dataDir, name)); err == nil {
+		if info, err := os.Lstat(filepath.Join(dataDir, name)); err == nil && info.Mode().IsRegular() {
 			manifest.Files = append(manifest.Files, name)
 		}
 	}
@@ -182,7 +231,7 @@ func buildBackupArchive(snapshotPath, dataDir string, encryptionKey [32]byte) ([
 	}
 	for _, name := range logos {
 		path := filepath.Join(dataDir, name)
-		if _, err := os.Stat(path); err != nil {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		if err := writeTarFile(tarWriter, name, path, 2<<20); err != nil {
@@ -211,7 +260,7 @@ func writeTarBytes(writer *tar.Writer, name string, data []byte, mode int64) err
 }
 
 func writeTarFile(writer *tar.Writer, name, path string, maxBytes int64) error {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
@@ -266,10 +315,17 @@ func decryptBackup(encrypted []byte, password string) ([]byte, error) {
 	var nonce [backupNonceSize]byte
 	copy(salt[:], encrypted[len(backupMagic):len(backupMagic)+backupSaltSize])
 	copy(nonce[:], encrypted[len(backupMagic)+backupSaltSize:headerSize])
-	keyBytes := argon2.IDKey([]byte(password), salt[:], backupKDFIterations, backupKDFMemory, backupKDFThreads, backupKeySize)
-	var key [32]byte
-	copy(key[:], keyBytes)
-	plain, ok := secretbox.Open(nil, encrypted[headerSize:], &nonce, &key)
+	var plain []byte
+	var ok bool
+	for _, iterations := range []uint32{backupKDFIterations, backupLegacyKDFIterations} {
+		keyBytes := argon2.IDKey([]byte(password), salt[:], iterations, backupKDFMemory, backupKDFThreads, backupKeySize)
+		var key [32]byte
+		copy(key[:], keyBytes)
+		plain, ok = secretbox.Open(nil, encrypted[headerSize:], &nonce, &key)
+		if ok {
+			break
+		}
+	}
 	if !ok {
 		return nil, fmt.Errorf("备份密码错误或文件已损坏")
 	}
@@ -289,11 +345,12 @@ func extractBackup(encrypted []byte, password, tempDir string) (*restoredBackup,
 		return nil, fmt.Errorf("压缩数据无效")
 	}
 	defer gz.Close()
-	tarReader := tar.NewReader(gz)
+	tarReader := tar.NewReader(io.LimitReader(gz, backupArchiveMaxBytes+(4<<20)))
 	var manifest backupManifest
 	manifestFound := false
 	keyFound := false
 	seen := map[string]bool{}
+	var totalBytes int64
 	result := &restoredBackup{Logos: map[string][]byte{}}
 	for {
 		header, err := tarReader.Next()
@@ -308,6 +365,10 @@ func extractBackup(encrypted []byte, password, tempDir string) (*restoredBackup,
 		}
 		if header.Size < 0 || header.Size > backupArchiveMaxBytes || seen[header.Name] {
 			return nil, fmt.Errorf("备份文件条目无效")
+		}
+		totalBytes += header.Size
+		if totalBytes > backupArchiveMaxBytes {
+			return nil, fmt.Errorf("备份文件总大小超限")
 		}
 		seen[header.Name] = true
 		switch header.Name {

@@ -1,7 +1,10 @@
 package store
 
 import (
+	"fmt"
+	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,5 +230,272 @@ func TestTrafficProbeSpotRotationAPIKeysAndSessions(t *testing.T) {
 	}
 	if rec.TrafficBytes < 20*(1024*1024*1024) {
 		t.Fatalf("expected SetInstanceTraffic to keep monotonic max in same month, got %v", rec.TrafficBytes)
+	}
+}
+
+func TestSessionHashingStepUpAndRevokeAllAuthArtifacts(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rawCurrent := "raw-cookie-current-secret-token-1111"
+	rawOther := "raw-cookie-other-secret-token-2222"
+	rawRevoke := "raw-cookie-revoke-by-hash-3333"
+
+	if err := st.CreateSessionWithMeta(rawCurrent, "csrf-secret-current", "198.51.100.10", "Mozilla/5.0", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSessionWithMeta(rawOther, "csrf-secret-other", "198.51.100.11", "Safari/17.0", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSessionWithMeta(rawRevoke, "csrf-secret-revoke", "198.51.100.12", "Chrome/120.0", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify raw cookie token and plaintext CSRF are NEVER stored in SQLite.
+	var rawCount int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE id IN (?,?,?)`, rawCurrent, rawOther, rawRevoke).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if rawCount != 0 {
+		t.Fatalf("raw session cookie token leaked in sessions.id: count=%d", rawCount)
+	}
+	var storedCSRF string
+	if err := st.DB.QueryRow(`SELECT csrf_token FROM sessions WHERE id=?`, hashToken(rawCurrent)).Scan(&storedCSRF); err != nil {
+		t.Fatalf("expected hashed session row to exist: %v", err)
+	}
+	if !strings.HasPrefix(storedCSRF, "ENC1") || strings.Contains(storedCSRF, "csrf-secret-current") {
+		t.Fatalf("expected sealed csrf_token, got %q", storedCSRF)
+	}
+
+	// Session lookup decrypts CSRF and validates empty input.
+	if csrf, ok := st.Session("   "); ok || csrf != "" {
+		t.Fatalf("empty session ID must fail, got csrf=%q ok=%v", csrf, ok)
+	}
+	csrf, ok := st.Session(rawCurrent)
+	if !ok || csrf != "csrf-secret-current" {
+		t.Fatalf("Session(rawCurrent) mismatch: csrf=%q ok=%v", csrf, ok)
+	}
+
+	// SessionCreatedAt returns timestamp for valid session and (0, false) for invalid/expired.
+	createdAt, ok := st.SessionCreatedAt(rawCurrent)
+	if !ok || createdAt <= 0 {
+		t.Fatalf("SessionCreatedAt failed: createdAt=%d ok=%v", createdAt, ok)
+	}
+	if ts, ok := st.SessionCreatedAt("unknown-cookie"); ok || ts != 0 {
+		t.Fatalf("unknown session must return (0, false), got (%d, %v)", ts, ok)
+	}
+	_ = st.CreateSessionWithMeta("raw-expired-session", "csrf-exp", "198.51.100.13", "UA", -5*time.Second)
+	if ts, ok := st.SessionCreatedAt("raw-expired-session"); ok || ts != 0 {
+		t.Fatalf("expired session must return (0, false), got (%d, %v)", ts, ok)
+	}
+
+	// ListSessions exposes only hash prefix and DeleteSession supports both hashed ID and raw cookie.
+	sessions, err := st.ListSessions(rawCurrent)
+	if err != nil || len(sessions) != 3 {
+		t.Fatalf("expected 3 active sessions, got %+v err=%v", sessions, err)
+	}
+	var revokeHashID string
+	for _, item := range sessions {
+		if strings.Contains(item.ID, "raw-cookie") || strings.Contains(item.IDPrefix, "raw-cookie") {
+			t.Fatalf("raw cookie leaked in ListSessions: %+v", item)
+		}
+		if item.ID == hashToken(rawRevoke) {
+			revokeHashID = item.ID
+		}
+	}
+	if revokeHashID == "" {
+		t.Fatal("failed to locate hashed session ID in ListSessions")
+	}
+	st.DeleteSession(revokeHashID)
+	if _, ok := st.Session(rawRevoke); ok {
+		t.Fatal("DeleteSession(hashedID) did not revoke session")
+	}
+
+	// Seed passkey_challenges and telegram_action_tokens, then revoke all except current.
+	if err := st.SavePasskeyChallenge("chal-1", "login", "", `{"challenge":"abc"}`, 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTelegramActionToken("tg-tok-1", "1001", "2002", "stop", 1, "{}", 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	st.RevokeAllAuthArtifactsExcept(rawCurrent)
+
+	if _, ok := st.Session(rawCurrent); !ok {
+		t.Fatal("current session should survive RevokeAllAuthArtifactsExcept(rawCurrent)")
+	}
+	if _, ok := st.Session(rawOther); ok {
+		t.Fatal("other session must be revoked by RevokeAllAuthArtifactsExcept")
+	}
+	var chalCount, tgCount int
+	_ = st.DB.QueryRow(`SELECT COUNT(*) FROM passkey_challenges`).Scan(&chalCount)
+	_ = st.DB.QueryRow(`SELECT COUNT(*) FROM telegram_action_tokens`).Scan(&tgCount)
+	if chalCount != 0 || tgCount != 0 {
+		t.Fatalf("expected challenges and telegram tokens to be cleared, got chal=%d tg=%d", chalCount, tgCount)
+	}
+
+	// RevokeAllAuthArtifactsExcept("") revokes ALL sessions.
+	st.RevokeAllAuthArtifactsExcept("")
+	if _, ok := st.Session(rawCurrent); ok {
+		t.Fatal("RevokeAllAuthArtifactsExcept(\"\") must revoke all sessions")
+	}
+}
+
+func TestLogRedactionProbeNaNGuardFallbackIPPasskeyCapAndBackupLogo(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. AddLog redacts Telegram bot token, probe/API tokens, ENC1 blobs, and query secrets before persisting.
+	sealedBlob, _ := st.Seal("my-top-secret")
+	rawMsg := fmt.Sprintf("Post https://api.telegram.org/bot123456:SECRET_BOT_TOKEN_ABCDEF/sendMessage?AccessKeySecret=MyAKSecret999 probe=ecsp_1234567890abcdef key=ecsk_1234567890abcdef cipher=%s", sealedBlob)
+	st.AddLog("error", rawMsg)
+
+	var persisted string
+	if err := st.DB.QueryRow(`SELECT message FROM logs ORDER BY id DESC LIMIT 1`).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"SECRET_BOT_TOKEN_ABCDEF", "MyAKSecret999", "ecsp_1234567890abcdef", "ecsk_1234567890abcdef", sealedBlob} {
+		if strings.Contains(persisted, forbidden) {
+			t.Fatalf("secret %q was persisted into SQLite logs: %s", forbidden, persisted)
+		}
+	}
+
+	// 2. SaveGroups rejects invalid RegionID.
+	if err := st.SaveGroups([]app.AccountGroup{{
+		AccessKeyID:     "LTAI-BAD",
+		AccessKeySecret: "sec",
+		RegionID:        "cn-hongkong/evil.example.com?x=1",
+	}}); err == nil {
+		t.Fatal("expected SaveGroups to reject invalid RegionID")
+	}
+
+	// 3. Probe NaN/+Inf rejection, NULL float scan resilience, and string sanitization.
+	if err := st.UpsertAccount(app.Account{
+		AccessKeyID:     "LTAI-P",
+		AccessKeySecret: "sec",
+		RegionID:        "cn-hongkong",
+		InstanceID:      "i-nan-guard",
+		GroupKey:        "grp-nan",
+		InstanceStatus:  "Running",
+		CloudPresence:   "present",
+		PublicIP:        "203.0.113.25",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	accs, _ := st.LoadAccounts(false)
+	accID := accs[0].ID
+	if _, err := st.EnsureProbe(accID, "i-nan-guard", false); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	month := app.BillingNow(now).Format("2006-01")
+	for _, badVal := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, err := st.RecordProbeReport(accID, month, "eth0", "host", "procfs", badVal, 0, 0, now); err == nil {
+			t.Fatalf("expected RecordProbeReport to reject %v", badVal)
+		}
+		if _, err := st.SetProbeCalibrationOffset(accID, badVal); err == nil {
+			t.Fatalf("expected SetProbeCalibrationOffset to reject %v", badVal)
+		}
+	}
+	longIface := "eth0<script>alert(1)</script>" + strings.Repeat("x", 60)
+	longHost := "node-1\r\n" + strings.Repeat("h", 200)
+	sanitizedProbe, err := st.RecordProbeReport(accID, month, longIface, longHost, "evil_source", 1024, 2048, 100, now)
+	if err != nil {
+		t.Fatalf("RecordProbeReport valid call failed: %v", err)
+	}
+	if len([]rune(sanitizedProbe.InterfaceName)) > 32 || strings.ContainsAny(sanitizedProbe.InterfaceName, "<>()/") {
+		t.Fatalf("iface not sanitized/truncated: %q", sanitizedProbe.InterfaceName)
+	}
+	if len([]rune(sanitizedProbe.Hostname)) > 128 || strings.ContainsAny(sanitizedProbe.Hostname, "\r\n") {
+		t.Fatalf("hostname not sanitized/truncated: %q", sanitizedProbe.Hostname)
+	}
+	if sanitizedProbe.Source != "procfs" {
+		t.Fatalf("expected source to be restricted to procfs/vnstat, got %q", sanitizedProbe.Source)
+	}
+	// Simulate legacy NULL float columns in traffic_probes and verify scan still works.
+	if _, err := st.DB.Exec(`UPDATE traffic_probes SET tx_bytes=NULL,rx_bytes=NULL,monthly_bytes=NULL,calibration_offset_bytes=NULL,last_rate_bps=NULL WHERE account_id=?`, accID); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := st.GetProbeByAccount(accID); err != nil || p == nil {
+		t.Fatalf("expected COALESCE to protect scan against NULL float columns: p=%+v err=%v", p, err)
+	}
+
+	// 4. Rotation FallbackIP rejects Alibaba Cloud metadata / CGNAT 100.100.100.200.
+	if _, err := st.SaveRotationGroup(app.RotationGroup{
+		Name:         "Metadata Reject Pool",
+		Mode:         "failover",
+		Enabled:      true,
+		DomainRecord: "pool.example.com",
+		FallbackIP:   "100.100.100.200",
+		Members:      []app.RotationMember{{AccountID: accID, Priority: 1}},
+	}); err == nil {
+		t.Fatal("expected 100.100.100.200 to be rejected as FallbackIP")
+	}
+	if _, err := st.SaveRotationGroup(app.RotationGroup{
+		Name:         "Valid Public Pool",
+		Mode:         "failover",
+		Enabled:      true,
+		DomainRecord: "pool.example.com",
+		FallbackIP:   "203.0.113.88",
+		Members:      []app.RotationMember{{AccountID: accID, Priority: 1}},
+	}); err != nil {
+		t.Fatalf("expected RFC 5737 public test IP 203.0.113.88 to be accepted: %v", err)
+	}
+
+	// 5. passkey_challenges capped at 64 rows under unauthenticated flood.
+	for i := 0; i < 90; i++ {
+		if err := st.SavePasskeyChallenge(fmt.Sprintf("flood-%03d", i), "login", "", `{"challenge":"x"}`, 5*time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var totalChallenges int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM passkey_challenges`).Scan(&totalChallenges); err != nil {
+		t.Fatal(err)
+	}
+	if totalChallenges != 64 {
+		t.Fatalf("expected passkey_challenges to be capped at 64 rows, got %d", totalChallenges)
+	}
+	// Newest challenge must still be consumable.
+	if _, ok, err := st.ConsumePasskeyChallenge("flood-089", "login", ""); err != nil || !ok {
+		t.Fatalf("expected newest passkey challenge to remain valid: ok=%v err=%v", ok, err)
+	}
+
+	// 6. VerifyAPIKey throttles last_used_at writes within 60s window.
+	rawKey, _, err := st.CreateAPIKey("Throttled", "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec1, ok := st.VerifyAPIKey(rawKey, "read")
+	if !ok || rec1.LastUsedAt == 0 {
+		t.Fatalf("first VerifyAPIKey should record last_used_at: %+v ok=%v", rec1, ok)
+	}
+	recentTS := time.Now().Unix() - 10
+	_, _ = st.DB.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, recentTS, rec1.ID)
+	rec2, ok := st.VerifyAPIKey(rawKey, "read")
+	if !ok || rec2.LastUsedAt != recentTS {
+		t.Fatalf("expected last_used_at write to be throttled within 60s: got %d want %d", rec2.LastUsedAt, recentTS)
+	}
+
+	// 7. RestoreSnapshot resets unsafe app_logo_url to empty string.
+	_ = st.SetSetting("app_logo_url", "javascript:alert(1)")
+	snap := filepath.Join(t.TempDir(), "malicious-logo.sqlite")
+	if err := st.Snapshot(snap); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if err := dst.RestoreSnapshot(snap, st.EncryptionKey()); err != nil {
+		t.Fatal(err)
+	}
+	if gotLogo := dst.GetSetting("app_logo_url", ""); gotLogo != "" {
+		t.Fatalf("expected unsafe restored app_logo_url to be cleared, got %q", gotLogo)
 	}
 }

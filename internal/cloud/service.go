@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 type Instance struct {
@@ -178,23 +180,99 @@ const softBreakerSGDescription = "ecs-controller-soft-breaker"
 type Service struct{ ECS, VPC, EIP, CMS, CDT, BSS *RPCClient }
 
 func NewRPCService(accessKey, secret, region string) *Service {
-	base := func(product, version, endpoint string) *RPCClient {
-		return &RPCClient{HTTPClient: &http.Client{Timeout: 30 * time.Second}, Endpoint: endpoint, Version: version, Product: product, AccessKey: accessKey, Secret: secret}
+	trimmedRegion := strings.TrimSpace(region)
+	var regionErr error
+	ecsEndpoint := ""
+	vpcEndpoint := ""
+	if !app.ValidRegionID(trimmedRegion) {
+		regionErr = fmt.Errorf("无效的阿里云地域标识: %q", region)
+	} else {
+		ecsEndpoint = "https://ecs." + trimmedRegion + ".aliyuncs.com/"
+		vpcEndpoint = "https://vpc." + trimmedRegion + ".aliyuncs.com/"
+	}
+	noRedirect := func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	base := func(product, version, endpoint, prefix string) *RPCClient {
+		return &RPCClient{
+			HTTPClient:      &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect},
+			Endpoint:        endpoint,
+			Version:         version,
+			Product:         product,
+			AccessKey:       accessKey,
+			Secret:          secret,
+			defaultEndpoint: endpoint,
+			defaultPrefix:   prefix,
+			initErr:         regionErr,
+		}
 	}
 	return &Service{
-		ECS: base("Ecs", "2014-05-26", "https://ecs."+region+".aliyuncs.com/"),
-		VPC: base("Vpc", "2016-04-28", "https://vpc."+region+".aliyuncs.com/"),
-		EIP: base("Vpc", "2016-04-28", "https://vpc."+region+".aliyuncs.com/"),
-		CMS: base("Cms", "2019-01-01", "https://metrics.aliyuncs.com/"),
-		CDT: base("CDT", "2021-08-13", "https://cdt.aliyuncs.com/"),
-		BSS: base("BssOpenApi", "2017-12-14", "https://business.aliyuncs.com/"),
+		ECS: base("Ecs", "2014-05-26", ecsEndpoint, "ecs"),
+		VPC: base("Vpc", "2016-04-28", vpcEndpoint, "vpc"),
+		EIP: base("Vpc", "2016-04-28", vpcEndpoint, "vpc"),
+		CMS: base("Cms", "2019-01-01", "https://metrics.aliyuncs.com/", ""),
+		CDT: base("CDT", "2021-08-13", "https://cdt.aliyuncs.com/", ""),
+		BSS: base("BssOpenApi", "2017-12-14", "https://business.aliyuncs.com/", ""),
 	}
+}
+
+func (s *Service) ecsURL(region string) (string, error) {
+	if s != nil && s.ECS != nil && s.ECS.hasCustomEndpoint() {
+		return s.ECS.Endpoint, nil
+	}
+	if s != nil && s.ECS != nil && s.ECS.initErr != nil {
+		return "", s.ECS.initErr
+	}
+	if !app.ValidRegionID(region) {
+		return "", fmt.Errorf("无效的阿里云地域标识: %q", region)
+	}
+	return "https://ecs." + strings.TrimSpace(region) + ".aliyuncs.com/", nil
+}
+
+func (s *Service) vpcURL(region string) (string, error) {
+	if s != nil && s.VPC != nil && s.VPC.hasCustomEndpoint() {
+		return s.VPC.Endpoint, nil
+	}
+	if s != nil && s.VPC != nil && s.VPC.initErr != nil {
+		return "", s.VPC.initErr
+	}
+	if !app.ValidRegionID(region) {
+		return "", fmt.Errorf("无效的阿里云地域标识: %q", region)
+	}
+	return "https://vpc." + strings.TrimSpace(region) + ".aliyuncs.com/", nil
+}
+
+func (s *Service) ecsClient(region string) (*RPCClient, error) {
+	if s == nil || s.ECS == nil {
+		return nil, fmt.Errorf("cloud client is not configured")
+	}
+	if s.ECS.hasCustomEndpoint() {
+		return s.ECS, nil
+	}
+	ep, err := s.ecsURL(region)
+	if err != nil {
+		return nil, err
+	}
+	clone := *s.ECS
+	clone.Endpoint = ep
+	clone.defaultEndpoint = ep
+	return &clone, nil
 }
 
 func (s *Service) WithSite(siteType string) *Service {
 	copyService := *s
-	if siteType == "international" {
-		copyService.BSS = &RPCClient{HTTPClient: s.BSS.HTTPClient, Endpoint: "https://business.ap-southeast-1.aliyuncs.com/", Version: "2017-12-14", Product: "BssOpenApi", AccessKey: s.BSS.AccessKey, Secret: s.BSS.Secret}
+	if siteType == "international" && s.BSS != nil {
+		ep := "https://business.ap-southeast-1.aliyuncs.com/"
+		copyService.BSS = &RPCClient{
+			HTTPClient:      s.BSS.HTTPClient,
+			Endpoint:        ep,
+			Version:         "2017-12-14",
+			Product:         "BssOpenApi",
+			AccessKey:       s.BSS.AccessKey,
+			Secret:          s.BSS.Secret,
+			defaultEndpoint: ep,
+			initErr:         s.BSS.initErr,
+		}
 	}
 	return &copyService
 }
@@ -245,7 +323,11 @@ func (s *Service) describeImages(ctx context.Context, region, osKey, architectur
 }
 
 func (s *Service) DescribeInstanceType(ctx context.Context, region, instanceType string) (map[string]any, error) {
-	result, err := s.ECS.Call(ctx, "DescribeInstanceTypes", map[string]string{"InstanceTypes.1": instanceType})
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return nil, err
+	}
+	result, err := ecs.Call(ctx, "DescribeInstanceTypes", map[string]string{"InstanceTypes.1": instanceType})
 	if err != nil {
 		return nil, err
 	}
@@ -578,8 +660,30 @@ func (s *Service) ModifyBandwidth(ctx context.Context, region, id, publicIPMode,
 	return err
 }
 
+func isTrustedAliyunVNCURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "wss") || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	return host == "aliyuncs.com" ||
+		strings.HasSuffix(host, ".aliyuncs.com") ||
+		host == "vncproxy.aliyun.com" ||
+		strings.HasSuffix(host, "-vncproxy.aliyun.com")
+}
+
 func (s *Service) DescribeInstanceVncURL(ctx context.Context, region, id string) (string, error) {
-	result, err := s.ECS.Call(ctx, "DescribeInstanceVncUrl", map[string]string{
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return "", err
+	}
+	result, err := ecs.Call(ctx, "DescribeInstanceVncUrl", map[string]string{
 		"RegionId":   region,
 		"InstanceId": id,
 	})
@@ -589,6 +693,9 @@ func (s *Service) DescribeInstanceVncURL(ctx context.Context, region, id string)
 	vncURL := strings.TrimSpace(stringValue(result["VncUrl"]))
 	if vncURL == "" {
 		return "", fmt.Errorf("阿里云未返回 VNC 地址")
+	}
+	if !isTrustedAliyunVNCURL(vncURL) {
+		return "", fmt.Errorf("阿里云返回的 VNC 地址不受信任或格式无效")
 	}
 	// Official Alibaba Cloud Web Workbench VNC console URL wrapper.
 	return "https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?vncUrl=" + url.QueryEscape(vncURL) + "&instanceId=" + url.QueryEscape(id) + "&isWindows=false", nil

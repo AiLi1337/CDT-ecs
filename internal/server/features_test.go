@@ -66,12 +66,28 @@ func TestTrustedProxyRemoteIPAndLogoURLValidation(t *testing.T) {
 		t.Fatalf("untrusted proxy spoofed IP: got %q", got)
 	}
 
-	// Trusted loopback proxy honors X-Forwarded-For
+	// Trusted loopback proxy honors X-Forwarded-For right-to-left
 	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req2.RemoteAddr = "127.0.0.1:12345"
 	req2.Header.Set("X-Forwarded-For", "203.0.113.5, 127.0.0.1")
 	if got := srv.remoteIP(req2); got != "203.0.113.5" {
 		t.Fatalf("trusted proxy should honor XFF: got %q", got)
+	}
+
+	// Spoofed leftmost X-Forwarded-For entry is ignored in favor of rightmost non-trusted IP
+	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req3.RemoteAddr = "127.0.0.1:12345"
+	req3.Header.Set("X-Forwarded-For", "198.51.100.99, 203.0.113.5")
+	if got := srv.remoteIP(req3); got != "203.0.113.5" {
+		t.Fatalf("right-to-left XFF should ignore spoofed leftmost IP: got %q", got)
+	}
+
+	// Private RFC1918 / Docker bridge peer is NOT trusted by default
+	req4 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req4.RemoteAddr = "172.17.0.1:45678"
+	req4.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := srv.remoteIP(req4); got != "172.17.0.1" {
+		t.Fatalf("default trustedProxies must not trust 172.17.0.1: got %q", got)
 	}
 
 	if validBrandLogoURL("javascript:alert(1)") || validBrandLogoURL("http://evil.example/x.png") || validBrandLogoURL("static/../etc/passwd") {

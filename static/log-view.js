@@ -8,9 +8,13 @@
     const levelLabel = (type) => ({ info: '信息', warning: '警告', error: '错误', heartbeat: '心跳' }[type] || '日志');
     const safeMessage = (value) => String(value ?? '')
         .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[私钥已隐藏]')
+        .replace(/\/bot\d+:[A-Za-z0-9_-]+/gi, '/bot[已隐藏]')
+        .replace(/ENC1[A-Za-z0-9+/=_-]{12,}/g, '[已隐藏密文]')
+        .replace(/\becsp_[A-Za-z0-9_-]{8,}/g, 'ecsp_[已隐藏]')
+        .replace(/\becsk_[A-Za-z0-9_-]{8,}/g, 'ecsk_[已隐藏]')
         .replace(/(:\/\/)[^\s/]*@/g, '$1[凭据已隐藏]@')
         .replace(/(\bAuthorization\s*[:=]\s*)(?:Bearer|Basic)\s+[^\s&,;]+/gi, '$1[已隐藏]')
-        .replace(/(["']?(?:AccessKeyId|AccessKeySecret|SignatureNonce|Signature|SecurityToken|Authorization|ECS_SETUP_TOKEN|token|password|secret)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;]+)/gi, '$1[已隐藏]');
+        .replace(/(["']?(?:AccessKeyId|AccessKeySecret|SignatureNonce|Signature|SecurityToken|Authorization|ECS_SETUP_TOKEN|X-Setup-Token|api_key|token|password|secret)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;]+)/gi, '$1[已隐藏]');
 
     const buildRows = (items, merge, interval = 60) => {
         const rows = [];

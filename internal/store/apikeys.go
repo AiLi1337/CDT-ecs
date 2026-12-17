@@ -74,7 +74,11 @@ func (s *Store) VerifyAPIKey(rawKey, requiredScope string) (*app.APIKeyRecord, b
 	if requiredScope != "" && !scopeAllowed(rec.Scopes, requiredScope) {
 		return nil, false
 	}
-	_, _ = s.DB.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, time.Now().Unix(), rec.ID)
+	now := time.Now().Unix()
+	if now-rec.LastUsedAt >= 60 {
+		_, _ = s.DB.Exec(`UPDATE api_keys SET last_used_at=? WHERE id=?`, now, rec.ID)
+		rec.LastUsedAt = now
+	}
 	return &rec, true
 }
 

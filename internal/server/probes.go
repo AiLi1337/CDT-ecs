@@ -2,9 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,14 +16,75 @@ import (
 	"github.com/clawpai/CDT-ecs/internal/worker"
 )
 
-var safeShellEmbedRe = regexp.MustCompile(`^[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]*$`)
+var (
+	safeShellEmbedRe = regexp.MustCompile(`^[A-Za-z0-9._~:/\[\]%-]*$`)
+	probeIfaceRe     = regexp.MustCompile(`^[A-Za-z0-9._:-]*$`)
+)
 
 func safeShellString(s string) string {
 	s = strings.TrimSpace(s)
-	if !safeShellEmbedRe.MatchString(s) || strings.Contains(s, "'") || strings.Contains(s, "\n") || strings.Contains(s, "\r") {
+	if s == "" || !safeShellEmbedRe.MatchString(s) || strings.Contains(s, "'") || strings.Contains(s, "\n") || strings.Contains(s, "\r") {
 		return ""
 	}
 	return s
+}
+
+func parseStrictNonNegFloat(raw any, maxVal float64) (float64, bool) {
+	if raw == nil {
+		return 0, false
+	}
+	var val float64
+	switch v := raw.(type) {
+	case float64:
+		val = v
+	case float32:
+		val = float64(v)
+	case int:
+		val = float64(v)
+	case int64:
+		val = float64(v)
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		val = f
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, false
+		}
+		lower := strings.ToLower(s)
+		if strings.Contains(lower, "nan") || strings.Contains(lower, "inf") {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return 0, false
+		}
+		val = f
+	default:
+		return 0, false
+	}
+	if math.IsNaN(val) || math.IsInf(val, 0) || val < 0 || (maxVal > 0 && val > maxVal) {
+		return 0, false
+	}
+	return val, true
+}
+
+func sanitizeProbeHostname(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw) && b.Len() < 128; i++ {
+		c := raw[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 func (s *Server) handleProbeInstallScript(w http.ResponseWriter, r *http.Request) {
@@ -32,12 +94,17 @@ func (s *Server) handleProbeInstallScript(w http.ResponseWriter, r *http.Request
 	defaultEndpoint := ""
 	defaultToken := ""
 	if tok := bearerOrHeaderToken(r); tok != "" {
-		if probe, err := s.Store.GetProbeByToken(tok); err == nil && probe != nil {
-			base := safeShellString(s.publicBaseURL(r))
-			cleanTok := safeShellString(tok)
-			if base != "" && cleanTok != "" {
-				defaultEndpoint = base + "/api/probe/report"
-				defaultToken = cleanTok
+		ip := s.remoteIP(r)
+		if s.countRate("token_fail:"+ip, time.Minute) < 20 {
+			if probe, err := s.Store.GetProbeByToken(tok); err == nil && probe != nil {
+				base := safeShellString(s.publicBaseURL(r))
+				cleanTok := safeShellString(tok)
+				if base != "" && cleanTok != "" {
+					defaultEndpoint = strings.TrimRight(base, "/") + "/api/probe/report"
+					defaultToken = cleanTok
+				}
+			} else {
+				s.recordRate("token_fail:"+ip, time.Minute)
 			}
 		}
 	}
@@ -161,6 +228,7 @@ fi
 if [ -z "$IFACE" ]; then
   IFACE=$(awk -F: 'NR>2 {gsub(/ /,"",$1); if($1!="lo" && $1!~"^(docker|br-|veth|virbr|tun|tap|wg|tailscale)"){print $1; exit}}' /proc/net/dev)
 fi
+CLEAN_IFACE=$(printf '%s' "$IFACE" | tr -dc 'A-Za-z0-9._:-')
 
 # Configure vnstat for 1-minute SaveInterval and Beijing natural-month alignment (UseUTC 0 + TZ=Asia/Shanghai).
 if command -v vnstat >/dev/null 2>&1 && [ -f /etc/vnstat.conf ]; then
@@ -195,8 +263,8 @@ TZEOF
   else
     TZ=Asia/Shanghai vnstatd -d >/dev/null 2>&1 || true
   fi
-  if [ -n "$IFACE" ]; then
-    vnstat --add -i "$IFACE" >/dev/null 2>&1 || vnstat -u -i "$IFACE" >/dev/null 2>&1 || true
+  if [ -n "$CLEAN_IFACE" ]; then
+    vnstat --add -i "$CLEAN_IFACE" >/dev/null 2>&1 || vnstat -u -i "$CLEAN_IFACE" >/dev/null 2>&1 || true
   fi
 fi
 
@@ -214,17 +282,16 @@ fi
 
 CLEAN_ENDPOINT=$(printf '%s' "$ENDPOINT" | tr -d "'\r\n ")
 CLEAN_TOKEN=$(printf '%s' "$TOKEN" | tr -dc 'A-Za-z0-9._~-')
-CLEAN_IFACE=$(printf '%s' "$IFACE" | tr -dc 'A-Za-z0-9._:-')
 CLEAN_OFFSET=$(printf '%s' "$OFFSET_GB" | awk '/^[0-9]+(\.[0-9]+)?$/ {print $0}')
 
 mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
-{
+(umask 077; {
   printf "PROBE_ENDPOINT='%s'\n" "$CLEAN_ENDPOINT"
   printf "PROBE_TOKEN='%s'\n" "$CLEAN_TOKEN"
   printf "PROBE_IFACE='%s'\n" "$CLEAN_IFACE"
   printf "PROBE_INIT_OFFSET_GB='%s'\n" "$CLEAN_OFFSET"
-} > "$ENV_FILE"
+} > "$ENV_FILE")
 chmod 600 "$ENV_FILE"
 
 cat > "$AGENT_BIN" <<'AGENT'
@@ -378,15 +445,32 @@ else
 fi
 `
 
+func (s *Server) verifyProbeRequestToken(w http.ResponseWriter, r *http.Request) (*app.TrafficProbe, bool) {
+	ip := s.remoteIP(r)
+	if s.countRate("token_fail:"+ip, time.Minute) >= 20 {
+		s.error(w, http.StatusTooManyRequests, "认证失败次数过多，请稍后再试")
+		return nil, false
+	}
+	token := bearerOrHeaderToken(r)
+	probe, err := s.Store.GetProbeByToken(token)
+	if err != nil || probe == nil {
+		if s.recordRate("token_fail:"+ip, time.Minute) > 20 {
+			s.error(w, http.StatusTooManyRequests, "认证失败次数过多，请稍后再试")
+			return nil, false
+		}
+		s.error(w, http.StatusUnauthorized, "探针 Token 无效")
+		return nil, false
+	}
+	return probe, true
+}
+
 func (s *Server) handleProbeConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		s.error(w, http.StatusMethodNotAllowed, "仅支持 GET 请求")
 		return
 	}
-	token := bearerOrHeaderToken(r)
-	probe, err := s.Store.GetProbeByToken(token)
-	if err != nil || probe == nil {
-		s.error(w, http.StatusUnauthorized, "探针 Token 无效")
+	probe, ok := s.verifyProbeRequestToken(w, r)
+	if !ok {
 		return
 	}
 	acc, err := s.Store.Account(probe.AccountID, false)
@@ -412,10 +496,8 @@ func (s *Server) handleProbeUninstall(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
-	token := bearerOrHeaderToken(r)
-	probe, err := s.Store.GetProbeByToken(token)
-	if err != nil || probe == nil {
-		s.error(w, http.StatusUnauthorized, "探针 Token 无效")
+	probe, ok := s.verifyProbeRequestToken(w, r)
+	if !ok {
 		return
 	}
 	_ = s.Store.DeleteProbe(probe.AccountID)
@@ -428,12 +510,11 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusMethodNotAllowed, "仅支持 POST 请求")
 		return
 	}
-	token := bearerOrHeaderToken(r)
-	probe, err := s.Store.GetProbeByToken(token)
-	if err != nil || probe == nil {
-		s.error(w, http.StatusUnauthorized, "探针 Token 无效")
+	probe, ok := s.verifyProbeRequestToken(w, r)
+	if !ok {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	data, err := readJSON(r)
 	if err != nil {
 		s.error(w, http.StatusBadRequest, err.Error())
@@ -448,14 +529,38 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 		s.error(w, 400, "需要本月的出站字节数")
 		return
 	}
-	tx, valid := data["tx_bytes"].(float64)
-	if !valid || tx < 0 || tx > 1<<51 {
+	tx, validTx := parseStrictNonNegFloat(data["tx_bytes"], float64(int64(1)<<51))
+	if !validTx {
 		s.error(w, 400, "出站计数异常")
 		return
 	}
-	rx := numberFloat(data["rx_bytes"])
-	if rx < 0 || rx > 1<<51 {
-		s.error(w, 400, "入站计数异常")
+	rx := 0.0
+	if rawRx, hasRx := data["rx_bytes"]; hasRx && rawRx != nil {
+		var validRx bool
+		rx, validRx = parseStrictNonNegFloat(rawRx, float64(int64(1)<<51))
+		if !validRx {
+			s.error(w, 400, "入站计数异常")
+			return
+		}
+	}
+	rateBps := 0.0
+	if rawRate, hasRate := data["rate_bps"]; hasRate && rawRate != nil {
+		var validRate bool
+		rateBps, validRate = parseStrictNonNegFloat(rawRate, 1e13)
+		if !validRate {
+			s.error(w, 400, "速率计数异常")
+			return
+		}
+	}
+	iface := strings.TrimSpace(stringValue(data["iface"]))
+	if len(iface) > 32 || !probeIfaceRe.MatchString(iface) {
+		s.error(w, 400, "网卡名称格式无效")
+		return
+	}
+	hostname := sanitizeProbeHostname(stringValue(data["hostname"]))
+	source := fallback(strings.TrimSpace(stringValue(data["source"])), "procfs")
+	if source != "vnstat" && source != "procfs" {
+		s.error(w, 400, "探针数据源无效")
 		return
 	}
 	if probe.LastReportAt > 0 && probe.BillingMonth == month && tx > probe.TxBytes {
@@ -485,9 +590,13 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 	}
 	hasValidOffset := false
 	var requestedOffsetBytes float64
-	if rawOff, hasOff := data["offset_gb"]; hasOff {
-		offGB := numberFloat(rawOff)
-		if offGB >= 0 && (quotaLimit <= 0 || offGB <= quotaLimit) {
+	if rawOff, hasOff := data["offset_gb"]; hasOff && rawOff != nil {
+		offGB, validOff := parseStrictNonNegFloat(rawOff, 1e9)
+		if !validOff {
+			s.error(w, 400, "校准偏移参数异常")
+			return
+		}
+		if quotaLimit <= 0 || offGB <= quotaLimit {
 			hasValidOffset = true
 			requestedOffsetBytes = offGB * (1 << 30)
 			candidateOffsetBytes = requestedOffsetBytes
@@ -518,12 +627,12 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 	updated, err := s.Store.RecordProbeReport(
 		probe.AccountID,
 		month,
-		stringValue(data["iface"]),
-		stringValue(data["hostname"]),
-		fallback(stringValue(data["source"]), "procfs"),
+		iface,
+		hostname,
+		source,
 		tx,
 		rx,
-		numberFloat(data["rate_bps"]),
+		rateBps,
 		now,
 	)
 	if err != nil {
@@ -586,10 +695,15 @@ func (s *Server) enforceProbeProtection(accountID int64, probeGB float64) {
 }
 
 func probeCommands(baseURL, token string) (installCmd, headerInstallCmd, uninstallCmd string) {
-	uninstallCmd = fmt.Sprintf("curl -fsSL %s/probe/install.sh | sh -s -- --uninstall", baseURL)
+	baseURL = strings.TrimRight(safeShellString(baseURL), "/")
+	token = safeShellString(token)
+	if baseURL == "" {
+		return "", "", ""
+	}
+	uninstallCmd = fmt.Sprintf("curl -fsSL '%s/probe/install.sh' | sh -s -- --uninstall", baseURL)
 	if token != "" {
-		installCmd = fmt.Sprintf("curl -fsSL %s/probe/install.sh | sh -s -- --endpoint %s/api/probe/report --token %s", baseURL, baseURL, token)
-		headerInstallCmd = fmt.Sprintf("curl -fsSL -H 'Authorization: Bearer %s' %s/probe/install.sh | sh", token, baseURL)
+		installCmd = fmt.Sprintf("curl -fsSL '%s/probe/install.sh' | sh -s -- --endpoint '%s/api/probe/report' --token '%s'", baseURL, baseURL, token)
+		headerInstallCmd = fmt.Sprintf("curl -fsSL -H 'Authorization: Bearer %s' '%s/probe/install.sh' | sh", token, baseURL)
 	}
 	return
 }
@@ -680,9 +794,9 @@ func (s *Server) setProbeModeAction(w http.ResponseWriter, data map[string]any) 
 		}
 	}
 	if rawOff, hasOff := data["calibrationOffsetGb"]; hasOff {
-		offGB := numberFloat(rawOff)
+		offGB, validOff := parseStrictNonNegFloat(rawOff, 1e9)
 		limit := s.Store.PoolLimit(*acc)
-		if offGB < 0 || (limit > 0 && offGB > limit*1.5) {
+		if !validOff || offGB < 0 || (limit > 0 && offGB > limit*1.5) {
 			s.error(w, http.StatusBadRequest, "校准偏移值超出流量池合理范围")
 			return
 		}
@@ -723,25 +837,28 @@ func (s *Server) helperWorker() *worker.Worker {
 
 func (s *Server) publicBaseURL(r *http.Request) string {
 	if configured := strings.TrimSpace(s.Store.GetSetting("public_url", "")); configured != "" {
-		if u, err := url.Parse(configured); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
-			return strings.TrimRight(configured, "/")
+		if cleanPub, err := validatePublicURL(configured); err == nil && cleanPub != "" {
+			return cleanPub
 		}
 	}
 	host := s.forwardedHost(r)
-	if host == "" {
-		host = r.Host
+	if !app.ValidHostHeader(host) {
+		return ""
 	}
 	return s.requestOrigin(r, host)
 }
 
 func bearerOrHeaderToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
 			return strings.TrimSpace(auth[7:])
 		}
 	}
 	if key := strings.TrimSpace(r.Header.Get("X-API-Key")); key != "" {
 		return key
 	}
-	return strings.TrimSpace(r.URL.Query().Get("api_key"))
+	return ""
 }

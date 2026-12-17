@@ -4,9 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 // Core durable tables required in every backup (including legacy v1.x archives).
@@ -151,6 +154,20 @@ func (s *Store) RestoreSnapshot(path string, encryptionKey [32]byte) error {
 	if localKey != encryptionKey {
 		if err := reencryptRestoredSecrets(tx, encryptionKey, localKey); err != nil {
 			return rollback(err)
+		}
+	}
+
+	var logoURL string
+	if err := tx.QueryRow(`SELECT value FROM settings WHERE key='app_logo_url'`).Scan(&logoURL); err == nil {
+		trimmed := strings.TrimSpace(logoURL)
+		if trimmed != "" && !isValidRestoredLogoURL(trimmed) {
+			if _, err := tx.Exec(`UPDATE settings SET value='' WHERE key='app_logo_url'`); err != nil {
+				return rollback(err)
+			}
+		} else if trimmed != logoURL {
+			if _, err := tx.Exec(`UPDATE settings SET value=? WHERE key='app_logo_url'`, trimmed); err != nil {
+				return rollback(err)
+			}
 		}
 	}
 
@@ -306,6 +323,38 @@ func reencryptRestoredSecrets(tx *sql.Tx, fromKey, toKey [32]byte) error {
 		}
 	}
 	return nil
+}
+
+func isValidRestoredLogoURL(raw string) bool {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return true
+	}
+	if len(v) > 512 || strings.ContainsAny(v, " \t\r\n\\\"'<>") || strings.Contains(v, "..") || strings.HasPrefix(v, "//") {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(v), "https://") {
+		u, err := app.ValidateOutboundURL(v, false)
+		if err != nil || u == nil || u.User != nil {
+			return false
+		}
+		return true
+	}
+	rel := strings.TrimPrefix(v, "/")
+	if rel == "index.php?action=brand_logo" || strings.HasPrefix(rel, "index.php?action=brand_logo&") {
+		if strings.Contains(rel, "#") {
+			return false
+		}
+		_, err := url.ParseRequestURI("/" + rel)
+		return err == nil
+	}
+	if strings.HasPrefix(rel, "static/") && len(rel) > len("static/") {
+		if strings.ContainsAny(rel, "?#:") {
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 // BackupTables returns a copy for manifest and compatibility checks outside the

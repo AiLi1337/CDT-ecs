@@ -101,6 +101,12 @@ test('common credentials are masked without hiding diagnostic codes', () => {
     assert.ok(!logs.safeMessage('socks5://user:password@proxy.example/').includes('user:password'));
     assert.ok(!logs.safeMessage('-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----').includes('SECRET'));
     assert.equal(logs.safeMessage('token refresh succeeded'), 'token refresh succeeded');
+    const tgAndTokens = logs.safeMessage('POST https://api.telegram.org/bot123456789:AAH_superSecretBotToken_99/sendMessage probe=ecsp_AbCdEfGh12345678 key=ecsk_ZyXwVuTs98765432 blob=ENC1YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=');
+    assert.match(tgAndTokens, /\/bot\[已隐藏\]\/sendMessage/);
+    assert.ok(!tgAndTokens.includes('AAH_superSecretBotToken_99'));
+    assert.ok(!tgAndTokens.includes('AbCdEfGh12345678'));
+    assert.ok(!tgAndTokens.includes('ZyXwVuTs98765432'));
+    assert.ok(!tgAndTokens.includes('YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo='));
 });
 
 test('cursor loading appends older pages and polling never replaces the reading snapshot', async t => {

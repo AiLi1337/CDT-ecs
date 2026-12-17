@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -113,6 +114,13 @@ func (s *Server) getVncURL(w http.ResponseWriter, data map[string]any) {
 		s.error(w, http.StatusBadRequest, "获取 VNC 连接地址失败: "+err.Error())
 		return
 	}
+	if vncURL != "" {
+		parsedVNC, parseErr := url.Parse(strings.TrimSpace(vncURL))
+		if parseErr != nil || parsedVNC.Scheme != "https" || !strings.EqualFold(parsedVNC.Hostname(), "g.alicdn.com") {
+			s.error(w, http.StatusBadGateway, "云端返回的 VNC 地址不受信任")
+			return
+		}
+	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "url": vncURL})
 }
 
@@ -203,6 +211,10 @@ func (s *Server) saveSpotTemplate(w http.ResponseWriter, data map[string]any) {
 	}
 	if tpl.GroupKey == "" || tpl.RegionID == "" || tpl.InstanceType == "" {
 		s.error(w, http.StatusBadRequest, "账号组、区域和实例规格不能为空")
+		return
+	}
+	if !app.ValidRegionID(tpl.RegionID) {
+		s.error(w, http.StatusBadRequest, "地域 ID 格式无效")
 		return
 	}
 	if pass := stringValue(data["loginPassword"]); pass != "" && pass != "********" {
@@ -461,28 +473,49 @@ func (s *Server) overviewCharts(w http.ResponseWriter, filter ...string) {
 
 func (s *Server) handleV1API(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/v1")
+	ip := s.remoteIP(r)
+	if s.countRate("token_fail:"+ip, time.Minute) >= 20 {
+		s.error(w, http.StatusTooManyRequests, "API 密钥验证失败次数过多，请稍后再试")
+		return
+	}
 	token := bearerOrHeaderToken(r)
 	switch {
 	case path == "/widget/summary" && r.Method == http.MethodGet:
 		if _, ok := s.Store.VerifyAPIKey(token, "widget"); !ok {
+			if s.recordRate("token_fail:"+ip, time.Minute) > 20 {
+				s.error(w, http.StatusTooManyRequests, "API 密钥验证失败次数过多，请稍后再试")
+				return
+			}
 			s.error(w, 401, "需要脱敏只读密钥")
 			return
 		}
 		s.widget(w)
 	case path == "/summary" && r.Method == http.MethodGet:
 		if _, ok := s.Store.VerifyAPIKey(token, "read"); !ok {
+			if s.recordRate("token_fail:"+ip, time.Minute) > 20 {
+				s.error(w, http.StatusTooManyRequests, "API 密钥验证失败次数过多，请稍后再试")
+				return
+			}
 			s.error(w, http.StatusUnauthorized, "API Key 无效或权限不足")
 			return
 		}
 		s.handleV1Summary(w)
 	case path == "/instances" && r.Method == http.MethodGet:
 		if _, ok := s.Store.VerifyAPIKey(token, "read"); !ok {
+			if s.recordRate("token_fail:"+ip, time.Minute) > 20 {
+				s.error(w, http.StatusTooManyRequests, "API 密钥验证失败次数过多，请稍后再试")
+				return
+			}
 			s.error(w, http.StatusUnauthorized, "API Key 无效或权限不足")
 			return
 		}
 		s.status(w)
 	case strings.HasPrefix(path, "/instances/") && strings.HasSuffix(path, "/action") && r.Method == http.MethodPost:
 		if _, ok := s.Store.VerifyAPIKey(token, "control"); !ok {
+			if s.recordRate("token_fail:"+ip, time.Minute) > 20 {
+				s.error(w, http.StatusTooManyRequests, "API 密钥验证失败次数过多，请稍后再试")
+				return
+			}
 			s.error(w, http.StatusForbidden, "需要 control 权限的 API Key")
 			return
 		}

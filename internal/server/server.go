@@ -13,12 +13,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +47,10 @@ type Server struct {
 	Log            *log.Logger
 	mu             sync.Mutex
 	backupMu       sync.Mutex
+	proxyMu        sync.RWMutex
+	rateMu         sync.Mutex
+	rateBuckets    map[string][]int64
+	rateOps        uint64
 	previews       map[string]map[string]any
 	trustedProxies []*net.IPNet
 }
@@ -54,8 +61,17 @@ func New(st *store.Store, dataDir, templatePath, setupToken string, client cloud
 		setupToken = randomToken(24)
 		log.Printf("ECS_SETUP_TOKEN 未设置，本次初始化 token: %s", setupToken)
 	}
-	srv := &Server{Store: st, DataDir: dataDir, Template: templatePath, SetupToken: setupToken, Cloud: client, Log: log.Default(), previews: map[string]map[string]any{}}
-	srv.SetTrustedProxies("127.0.0.1/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16")
+	srv := &Server{
+		Store:       st,
+		DataDir:     dataDir,
+		Template:    templatePath,
+		SetupToken:  setupToken,
+		Cloud:       client,
+		Log:         log.Default(),
+		rateBuckets: map[string][]int64{},
+		previews:    map[string]map[string]any{},
+	}
+	srv.SetTrustedProxies("127.0.0.1/8,::1/128")
 	return srv
 }
 
@@ -84,17 +100,20 @@ func (s *Server) SetTrustedProxies(raw string) {
 		}
 	}
 	if len(nets) > 0 {
+		s.proxyMu.Lock()
 		s.trustedProxies = nets
+		s.proxyMu.Unlock()
 	}
 }
 
-func (s *Server) isTrustedProxy(r *http.Request) bool {
-	peer := rawRemoteIP(r)
-	ip := net.ParseIP(peer)
+func (s *Server) ipInTrustedProxies(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	for _, cidr := range s.trustedProxies {
+	s.proxyMu.RLock()
+	proxies := s.trustedProxies
+	s.proxyMu.RUnlock()
+	for _, cidr := range proxies {
 		if cidr.Contains(ip) {
 			return true
 		}
@@ -102,18 +121,118 @@ func (s *Server) isTrustedProxy(r *http.Request) bool {
 	return false
 }
 
+func (s *Server) isTrustedProxy(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return s.ipInTrustedProxies(net.ParseIP(rawRemoteIP(r)))
+}
+
 func (s *Server) remoteIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	if s.isTrustedProxy(r) {
-		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-			if raw := strings.TrimSpace(r.Header.Get(header)); raw != "" {
-				first := strings.TrimSpace(strings.Split(raw, ",")[0])
-				if ip := net.ParseIP(first); ip != nil {
-					return ip.String()
+		if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+			rawXFF := strings.TrimSpace(strings.Join(xffValues, ","))
+			if rawXFF != "" {
+				parts := strings.Split(rawXFF, ",")
+				leftmostValid := ""
+				for _, part := range parts {
+					if ip := net.ParseIP(strings.TrimSpace(part)); ip != nil && leftmostValid == "" {
+						leftmostValid = ip.String()
+					}
 				}
+				for i := len(parts) - 1; i >= 0; i-- {
+					ip := net.ParseIP(strings.TrimSpace(parts[i]))
+					if ip == nil {
+						continue
+					}
+					if !s.ipInTrustedProxies(ip) {
+						return ip.String()
+					}
+				}
+				if leftmostValid != "" {
+					return leftmostValid
+				}
+			}
+		} else if rawXRI := strings.TrimSpace(r.Header.Get("X-Real-IP")); rawXRI != "" {
+			if ip := net.ParseIP(rawXRI); ip != nil {
+				return ip.String()
 			}
 		}
 	}
 	return rawRemoteIP(r)
+}
+
+func (s *Server) pruneRateLocked(bucket string, cutoff int64, now int64) []int64 {
+	if s.rateBuckets == nil {
+		s.rateBuckets = map[string][]int64{}
+	}
+	s.rateOps++
+	if s.rateOps%128 == 0 || len(s.rateBuckets) > 1024 {
+		// Sweep buckets older than 5 minutes to bound memory under spoofed/distributed floods.
+		sweepCutoff := now - int64(5*time.Minute)
+		for k, stamps := range s.rateBuckets {
+			idx := 0
+			for idx < len(stamps) && stamps[idx] <= sweepCutoff {
+				idx++
+			}
+			if idx >= len(stamps) {
+				delete(s.rateBuckets, k)
+			} else if idx > 0 {
+				s.rateBuckets[k] = append([]int64(nil), stamps[idx:]...)
+			}
+		}
+	}
+	stamps := s.rateBuckets[bucket]
+	idx := 0
+	for idx < len(stamps) && stamps[idx] <= cutoff {
+		idx++
+	}
+	if idx >= len(stamps) {
+		delete(s.rateBuckets, bucket)
+		return nil
+	}
+	if idx > 0 {
+		stamps = append([]int64(nil), stamps[idx:]...)
+		s.rateBuckets[bucket] = stamps
+	}
+	return stamps
+}
+
+func (s *Server) allowRate(bucket string, limit int, window time.Duration) bool {
+	if limit <= 0 {
+		return false
+	}
+	now := time.Now().UnixNano()
+	cutoff := now - int64(window)
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	stamps := s.pruneRateLocked(bucket, cutoff, now)
+	if len(stamps) >= limit {
+		return false
+	}
+	s.rateBuckets[bucket] = append(stamps, now)
+	return true
+}
+
+func (s *Server) countRate(bucket string, window time.Duration) int {
+	now := time.Now().UnixNano()
+	cutoff := now - int64(window)
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	return len(s.pruneRateLocked(bucket, cutoff, now))
+}
+
+func (s *Server) recordRate(bucket string, window time.Duration) int {
+	now := time.Now().UnixNano()
+	cutoff := now - int64(window)
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	stamps := append(s.pruneRateLocked(bucket, cutoff, now), now)
+	s.rateBuckets[bucket] = stamps
+	return len(stamps)
 }
 
 type gzipResponseWriter struct {
@@ -180,6 +299,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'")
+
+	if r.URL.Path == "" || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "\\") || path.Clean(r.URL.Path) != r.URL.Path {
+		http.NotFound(w, r)
+		return
+	}
 
 	if r.URL.Path == "/readyz" {
 		s.ready(w)
@@ -216,12 +341,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "" && strings.HasPrefix(r.URL.Path, "/static/") {
-		if strings.HasSuffix(r.URL.Path, ".css") || strings.HasSuffix(r.URL.Path, ".js") {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "public, max-age=3600")
-		}
-		http.FileServer(http.Dir(filepath.Dir(s.Template))).ServeHTTP(w, r)
+		s.serveStatic(w, r)
 		return
 	}
 	if action == "" {
@@ -253,11 +373,57 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			s.error(w, http.StatusForbidden, "请先登录后再操作")
 			return
 		}
-		if s.mutating(action) && !s.csrfOK(w, r) {
-			return
+		if s.mutating(action) {
+			if r.Method != http.MethodPost {
+				s.error(w, http.StatusMethodNotAllowed, "该操作仅支持 POST 请求")
+				return
+			}
+			if !s.csrfOK(w, r) {
+				return
+			}
 		}
 		s.authenticatedAction(w, r, action)
 	}
+}
+
+func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.TrimSpace(s.Template) == "" || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "\\") || path.Clean(r.URL.Path) != r.URL.Path {
+		http.NotFound(w, r)
+		return
+	}
+	rel := strings.TrimPrefix(r.URL.Path, "/static/")
+	if rel == "" || strings.HasSuffix(rel, "/") || strings.HasPrefix(rel, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	staticDir := filepath.Join(filepath.Dir(s.Template), "static")
+	root, err := os.OpenRoot(staticDir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.HasSuffix(rel, ".css") || strings.HasSuffix(rel, ".js") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+	http.ServeContent(w, r, filepath.Base(rel), info.ModTime(), f)
 }
 
 func (s *Server) serveTemplate(w http.ResponseWriter, r *http.Request) {
@@ -293,18 +459,29 @@ func (s *Server) checkInit(w http.ResponseWriter) {
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.error(w, http.StatusMethodNotAllowed, "该操作仅支持 POST 请求")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.Store.IsInitialized() {
 		s.error(w, http.StatusForbidden, "系统已完成初始化")
 		return
 	}
 	ip := s.remoteIP(r)
-	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
+	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 || s.countRate("auth_fail:ip:"+ip, time.Minute) >= 10 || s.countRate("auth_fail:global", time.Minute) >= 40 {
 		s.error(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
 		return
 	}
 	supplied := strings.TrimSpace(r.Header.Get("X-Setup-Token"))
-	if s.SetupToken == "" || subtle.ConstantTimeCompare([]byte(supplied), []byte(s.SetupToken)) != 1 {
+	expected := strings.TrimSpace(s.SetupToken)
+	suppliedHash := sha256.Sum256([]byte(supplied))
+	expectedHash := sha256.Sum256([]byte(expected))
+	if expected == "" || subtle.ConstantTimeCompare(suppliedHash[:], expectedHash[:]) != 1 {
 		s.Store.RecordLoginFailure(ip)
+		s.recordRate("auth_fail:ip:"+ip, time.Minute)
+		s.recordRate("auth_fail:global", time.Minute)
 		s.error(w, http.StatusForbidden, "初始化 token 无效")
 		return
 	}
@@ -323,13 +500,14 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		s.error(w, 400, "流量阈值必须在 1 到 100 之间")
 		return
 	}
-	if err := s.Store.SetAdminPassword(password); err != nil {
-		s.error(w, 500, "初始化失败")
-		return
+	cfgData := make(map[string]any, len(data)+2)
+	for k, v := range data {
+		cfgData[k] = v
 	}
-	data["traffic_threshold"] = threshold
-	if err := s.saveConfig(data); err != nil {
-		s.error(w, 500, "初始化配置保存失败")
+	cfgData["admin_password"] = password
+	cfgData["traffic_threshold"] = threshold
+	if err := s.saveConfig(cfgData); err != nil {
+		s.error(w, 400, "初始化配置保存失败: "+err.Error())
 		return
 	}
 	s.Store.ClearLoginFailures(ip)
@@ -338,12 +516,16 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.error(w, http.StatusMethodNotAllowed, "该操作仅支持 POST 请求")
+		return
+	}
 	if !s.passwordLoginEnabled() {
 		s.error(w, http.StatusForbidden, "密码登录已关闭，请使用 Passkey 登录")
 		return
 	}
 	ip := s.remoteIP(r)
-	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 {
+	if s.Store.RecentLoginFailures(ip, time.Minute) >= 10 || s.countRate("auth_fail:ip:"+ip, time.Minute) >= 10 || s.countRate("auth_fail:global", time.Minute) >= 40 {
 		s.error(w, 429, "登录尝试过于频繁")
 		return
 	}
@@ -354,6 +536,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.Store.CheckAdminPassword(stringValue(data["password"])) {
 		s.Store.RecordLoginFailure(ip)
+		s.recordRate("auth_fail:ip:"+ip, time.Minute)
+		s.recordRate("auth_fail:global", time.Minute)
 		s.json(w, 200, map[string]any{"success": false, "message": "密码错误"})
 		return
 	}
@@ -548,7 +732,7 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 			s.error(w, 400, "保存范围无效")
 			return
 		}
-		if err := s.saveConfig(data); err != nil {
+		if err := s.saveConfigWithSession(data, cookieID(r)); err != nil {
 			s.error(w, 400, err.Error())
 		} else {
 			s.json(w, 200, map[string]any{"success": true})
@@ -584,7 +768,13 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 	case "create_ecs":
 		s.createTask(w, r, data)
 	case "get_ecs_create_task":
-		s.task(w, r)
+		consume := r.Method == http.MethodPost && r.URL.Query().Get("peek") != "1"
+		if consume && !s.csrfOK(w, r) {
+			return
+		}
+		s.task(w, r, data, consume)
+	case "consume_ecs_create_task":
+		s.task(w, r, data, true)
 	case "control_instance":
 		s.control(w, data)
 	case "delete_instance":
@@ -1166,7 +1356,7 @@ func (s *Server) status(w http.ResponseWriter) {
 		}
 		label := a.Remark
 		if label == "" {
-			label = a.AccessKeyID
+			label = maskKey(a.AccessKeyID)
 		}
 		owner := owners[a.ID]
 		var kaInfo any
@@ -1220,7 +1410,213 @@ func trafficScope(status string) string {
 	return "instance"
 }
 
+var publicURLPathRe = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`)
+
+func validatePublicURL(raw string) (string, error) {
+	pub := strings.TrimSpace(raw)
+	if pub == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(pub, " \t\r\n'\"`\\?;#") {
+		return "", fmt.Errorf("对外访问地址格式无效（示例：https://ecs.example.com）")
+	}
+	parsed, err := url.Parse(pub)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || !app.ValidHostHeader(parsed.Host) || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
+		return "", fmt.Errorf("对外访问地址格式无效（示例：https://ecs.example.com）")
+	}
+	if parsed.Path != "" {
+		if strings.Contains(parsed.Path, "..") || !publicURLPathRe.MatchString(parsed.Path) {
+			return "", fmt.Errorf("对外访问地址路径格式无效")
+		}
+		cleaned := path.Clean(parsed.Path)
+		if cleaned == "." || cleaned == "/" {
+			cleaned = ""
+		}
+		parsed.Path = strings.TrimRight(cleaned, "/")
+	}
+	parsed.RawPath = ""
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func normalizeBarkURL(raw string) string {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if u == "" || u == "<nil>" {
+		return "https://api.day.app"
+	}
+	return u
+}
+
+func normalizeTelegramProxyType(raw string) string {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	switch t {
+	case "", "<nil>", "none":
+		return "none"
+	case "custom", "url":
+		return "url"
+	default:
+		return t
+	}
+}
+
+func normalizeSMTPSecure(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || s == "<nil>" {
+		return "ssl"
+	}
+	return s
+}
+
+func keepsStoredSecret(m map[string]any, field, savedEncrypted string) bool {
+	if savedEncrypted == "" {
+		return false
+	}
+	if m == nil {
+		return true
+	}
+	raw, present := m[field]
+	if !present {
+		return true
+	}
+	return stringValue(raw) == "********"
+}
+
+func validServerRegionID(region string) bool {
+	region = strings.TrimSpace(region)
+	if len(region) == 1 && region[0] >= 'a' && region[0] <= 'z' {
+		return true
+	}
+	return app.ValidRegionID(region)
+}
+
+func maskKey(key string) string {
+	key = strings.TrimSpace(key)
+	if len(key) > 8 {
+		return key[:4] + "****" + key[len(key)-4:]
+	}
+	if len(key) > 2 {
+		return key[:2] + "****"
+	}
+	if key != "" {
+		return "****"
+	}
+	return ""
+}
+
+func (s *Server) validateNotifications(data map[string]any) error {
+	notifyMap, ok := data["Notification"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	saved := s.Store.Settings()
+
+	savedHost := strings.TrimSpace(fallback(saved["notify_host"], ""))
+	savedPort := numberString(saved["notify_port"], 465)
+	savedUser := strings.TrimSpace(fallback(saved["notify_username"], ""))
+	savedSecure := normalizeSMTPSecure(saved["notify_secure"])
+	inHost := savedHost
+	if _, has := notifyMap["host"]; has {
+		inHost = strings.TrimSpace(stringValue(notifyMap["host"]))
+	}
+	inPort := savedPort
+	if _, has := notifyMap["port"]; has {
+		inPort = number(notifyMap["port"], 465)
+	}
+	inUser := savedUser
+	if _, has := notifyMap["username"]; has {
+		inUser = strings.TrimSpace(stringValue(notifyMap["username"]))
+	}
+	inSecure := savedSecure
+	if _, has := notifyMap["secure"]; has {
+		inSecure = normalizeSMTPSecure(stringValue(notifyMap["secure"]))
+	}
+	if keepsStoredSecret(notifyMap, "password", saved["notify_password"]) &&
+		(inHost != savedHost || inPort != savedPort || inUser != savedUser || inSecure != savedSecure) {
+		return fmt.Errorf("修改 SMTP 服务器或账号后，请重新输入邮箱密码")
+	}
+
+	if tg, hasTG := notifyMap["telegram"].(map[string]any); hasTG {
+		savedType := normalizeTelegramProxyType(saved["notify_tg_proxy_type"])
+		savedURL := strings.TrimSpace(fallback(saved["notify_tg_proxy_url"], ""))
+		savedIP := strings.TrimSpace(fallback(saved["notify_tg_proxy_ip"], ""))
+		savedTGPort := strings.TrimSpace(fallback(saved["notify_tg_proxy_port"], ""))
+		savedTGUser := strings.TrimSpace(fallback(saved["notify_tg_proxy_user"], ""))
+
+		inType := savedType
+		if _, has := tg["proxy_type"]; has {
+			inType = normalizeTelegramProxyType(stringValue(tg["proxy_type"]))
+		}
+		inURL := savedURL
+		if _, has := tg["proxy_url"]; has {
+			inURL = strings.TrimSpace(stringValue(tg["proxy_url"]))
+		}
+		inIP := savedIP
+		if _, has := tg["proxy_ip"]; has {
+			inIP = strings.TrimSpace(stringValue(tg["proxy_ip"]))
+		}
+		inTGPort := savedTGPort
+		if _, has := tg["proxy_port"]; has {
+			inTGPort = strings.TrimSpace(stringValue(tg["proxy_port"]))
+		}
+		inTGUser := savedTGUser
+		if _, has := tg["proxy_user"]; has {
+			inTGUser = strings.TrimSpace(stringValue(tg["proxy_user"]))
+		}
+		if inType == "url" && inURL != "" {
+			if _, err := app.ValidateOutboundURL(inURL, true); err != nil {
+				return fmt.Errorf("Telegram 反代地址无效: %w", err)
+			}
+		}
+		if (keepsStoredSecret(tg, "token", saved["notify_tg_token"]) || keepsStoredSecret(tg, "proxy_pass", saved["notify_tg_proxy_pass"])) &&
+			(inType != savedType || inURL != savedURL || inIP != savedIP || inTGPort != savedTGPort || inTGUser != savedTGUser) {
+			return fmt.Errorf("修改 Telegram 代理设置后，请重新输入完整的 Bot Token / 代理密码")
+		}
+	}
+
+	if wh, hasWH := notifyMap["webhook"].(map[string]any); hasWH {
+		savedURL := strings.TrimSpace(fallback(saved["notify_wh_url"], ""))
+		inURL := savedURL
+		if _, has := wh["url"]; has {
+			inURL = strings.TrimSpace(stringValue(wh["url"]))
+		}
+		if inURL != "" {
+			if _, err := app.ValidateOutboundURL(inURL, true); err != nil {
+				return fmt.Errorf("Webhook 地址无效: %w", err)
+			}
+		}
+		if keepsStoredSecret(wh, "headers", saved["notify_wh_headers"]) && inURL != savedURL {
+			return fmt.Errorf("修改 Webhook 地址后，请重新输入自定义请求头密钥")
+		}
+	}
+
+	if bark, hasBark := notifyMap["bark"].(map[string]any); hasBark {
+		savedURL := normalizeBarkURL(saved["notify_bark_url"])
+		savedBasicUser := strings.TrimSpace(fallback(saved["notify_bark_basic_user"], ""))
+		inURL := savedURL
+		_, hasU := bark["url"]
+		_, hasE := bark["endpoint"]
+		if hasU || hasE {
+			inURL = normalizeBarkURL(fallback(strings.TrimSpace(stringValue(bark["url"])), strings.TrimSpace(stringValue(bark["endpoint"]))))
+		}
+		if _, err := app.ValidateOutboundURL(inURL, true); err != nil {
+			return fmt.Errorf("Bark 服务地址无效: %w", err)
+		}
+		inBasicUser := savedBasicUser
+		if _, has := bark["basic_user"]; has {
+			inBasicUser = strings.TrimSpace(stringValue(bark["basic_user"]))
+		}
+		if (keepsStoredSecret(bark, "device_key", saved["notify_bark_device_key"]) || keepsStoredSecret(bark, "basic_pass", saved["notify_bark_basic_pass"])) &&
+			(inURL != savedURL || inBasicUser != savedBasicUser) {
+			return fmt.Errorf("修改 Bark 服务地址或认证账号后，请重新输入完整的密钥/密码")
+		}
+	}
+	return nil
+}
+
 func (s *Server) saveConfig(data map[string]any) error {
+	return s.saveConfigWithSession(data, "")
+}
+
+func (s *Server) saveConfigWithSession(data map[string]any, currentSessionID string) error {
 	if len(data) == 1 {
 		if _, ok := data["Accounts"]; ok {
 			_, err := s.saveAccounts(data)
@@ -1266,16 +1662,18 @@ func (s *Server) saveConfig(data map[string]any) error {
 			return fmt.Errorf("巡检起始偏移秒必须在 0 到 59 之间")
 		}
 	}
+	var normalizedPublicURL string
+	hasPublicURL := false
 	if rawPub, hasPub := data["public_url"]; hasPub {
-		pub := strings.TrimSpace(stringValue(rawPub))
-		if pub != "" {
-			parsed, pErr := url.Parse(pub)
-			if pErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || strings.ContainsAny(pub, " \t\r\n'\"`") {
-				return fmt.Errorf("对外访问地址格式无效（示例：https://ecs.example.com）")
-			}
+		cleanPub, pubErr := validatePublicURL(stringValue(rawPub))
+		if pubErr != nil {
+			return pubErr
 		}
+		normalizedPublicURL = cleanPub
+		hasPublicURL = true
 	}
-	passwordLoginEnabled := settingBool(s.Store.GetSetting("password_login_enabled", ""), true)
+	wasPasswordLoginEnabled := settingBool(s.Store.GetSetting("password_login_enabled", ""), true)
+	passwordLoginEnabled := wasPasswordLoginEnabled
 	if _, exists := data["password_login_enabled"]; exists {
 		passwordLoginEnabled = truthy(data["password_login_enabled"])
 	}
@@ -1295,10 +1693,15 @@ func (s *Server) saveConfig(data map[string]any) error {
 	if err := s.validateIntegrations(data); err != nil {
 		return err
 	}
+	if err := s.validateNotifications(data); err != nil {
+		return err
+	}
+	passwordChanged := false
 	if password := stringValue(data["admin_password"]); password != "" && password != "********" {
 		if err := s.Store.SetAdminPassword(password); err != nil {
 			return err
 		}
+		passwordChanged = true
 	}
 	updates := map[string]string{}
 	for key, value := range map[string]any{"traffic_warnings": warnings, "traffic_threshold": threshold, "shutdown_mode": fallback(stringValue(data["shutdown_mode"]), "KeepCharging"), "force_stop": bool01(data["force_stop"]), "threshold_action": fallback(stringValue(data["threshold_action"]), "stop_and_notify"), "keep_alive": bool01(data["keep_alive"]), "monthly_auto_start": bool01(data["monthly_auto_start"]), "api_interval": interval, "enable_billing": bool01(data["enable_billing"]), "password_login_enabled": bool01(passwordLoginEnabled)} {
@@ -1307,14 +1710,17 @@ func (s *Server) saveConfig(data map[string]any) error {
 	if _, hasOffset := data["reconcile_offset"]; hasOffset {
 		updates["reconcile_offset"] = strconv.Itoa(number(data["reconcile_offset"], 0))
 	}
-	if rawPub, hasPub := data["public_url"]; hasPub {
-		updates["public_url"] = strings.TrimRight(strings.TrimSpace(stringValue(rawPub)), "/")
+	if hasPublicURL {
+		updates["public_url"] = normalizedPublicURL
 	}
 	s.Store.ActionMu.Lock()
 	settingsErr := s.Store.SetSettings(updates)
 	s.Store.ActionMu.Unlock()
 	if settingsErr != nil {
 		return settingsErr
+	}
+	if passwordChanged || (wasPasswordLoginEnabled && !passwordLoginEnabled) {
+		s.Store.RevokeAllAuthArtifactsExcept(currentSessionID)
 	}
 	if brand, ok := data["AppBrand"].(map[string]any); ok {
 		logoURL := strings.TrimSpace(stringValue(brand["logo_url"]))
@@ -1340,7 +1746,40 @@ func (s *Server) saveConfig(data map[string]any) error {
 		}
 	}
 	if notify, ok := data["Notification"].(map[string]any); ok {
-		for key, value := range map[string]any{"notify_email_enabled": bool01(notify["email_enabled"]), "notify_email": notify["email"], "notify_host": notify["host"], "notify_port": number(notify["port"], 465), "notify_username": notify["username"], "notify_secure": notify["secure"], "notify_daily_enabled": bool01(notify["daily_enabled"]), "notify_daily_time": fallback(stringValue(notify["daily_time"]), "00:00")} {
+		saved := s.Store.Settings()
+		smtpHost := strings.TrimSpace(fallback(saved["notify_host"], ""))
+		if _, has := notify["host"]; has {
+			smtpHost = strings.TrimSpace(stringValue(notify["host"]))
+		}
+		smtpPort := numberString(saved["notify_port"], 465)
+		if _, has := notify["port"]; has {
+			smtpPort = number(notify["port"], 465)
+		}
+		smtpUser := strings.TrimSpace(fallback(saved["notify_username"], ""))
+		if _, has := notify["username"]; has {
+			smtpUser = strings.TrimSpace(stringValue(notify["username"]))
+		}
+		smtpSecure := normalizeSMTPSecure(saved["notify_secure"])
+		if _, has := notify["secure"]; has {
+			smtpSecure = normalizeSMTPSecure(stringValue(notify["secure"]))
+		}
+		smtpEmail := strings.TrimSpace(fallback(saved["notify_email"], ""))
+		if _, has := notify["email"]; has {
+			smtpEmail = strings.TrimSpace(stringValue(notify["email"]))
+		}
+		emailEnabled := settingBool(saved["notify_email_enabled"], true)
+		if _, has := notify["email_enabled"]; has {
+			emailEnabled = truthy(notify["email_enabled"])
+		}
+		dailyEnabled := settingBool(saved["notify_daily_enabled"], false)
+		if _, has := notify["daily_enabled"]; has {
+			dailyEnabled = truthy(notify["daily_enabled"])
+		}
+		dailyTime := fallback(saved["notify_daily_time"], "00:00")
+		if _, has := notify["daily_time"]; has {
+			dailyTime = fallback(stringValue(notify["daily_time"]), "00:00")
+		}
+		for key, value := range map[string]any{"notify_email_enabled": bool01(emailEnabled), "notify_email": smtpEmail, "notify_host": smtpHost, "notify_port": smtpPort, "notify_username": smtpUser, "notify_secure": smtpSecure, "notify_daily_enabled": bool01(dailyEnabled), "notify_daily_time": dailyTime} {
 			if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 				return err
 			}
@@ -1349,7 +1788,39 @@ func (s *Server) saveConfig(data map[string]any) error {
 			return err
 		}
 		if tg, ok := notify["telegram"].(map[string]any); ok {
-			for key, value := range map[string]any{"notify_tg_enabled": bool01(tg["enabled"]), "notify_tg_chat_id": tg["chat_id"], "notify_tg_proxy_type": tg["proxy_type"], "notify_tg_proxy_url": tg["proxy_url"], "notify_tg_proxy_ip": tg["proxy_ip"], "notify_tg_proxy_port": tg["proxy_port"], "notify_tg_proxy_user": tg["proxy_user"], "notify_tg_allowed_user_ids": tg["allowed_user_ids"], "notify_tg_confirm_ttl": maxInt(number(tg["confirm_ttl"], 60), 30)} {
+			tgProxyType := normalizeTelegramProxyType(saved["notify_tg_proxy_type"])
+			if _, has := tg["proxy_type"]; has {
+				tgProxyType = normalizeTelegramProxyType(stringValue(tg["proxy_type"]))
+			}
+			tgProxyURL := strings.TrimSpace(fallback(saved["notify_tg_proxy_url"], ""))
+			if _, has := tg["proxy_url"]; has {
+				tgProxyURL = strings.TrimSpace(stringValue(tg["proxy_url"]))
+			}
+			tgProxyIP := strings.TrimSpace(fallback(saved["notify_tg_proxy_ip"], ""))
+			if _, has := tg["proxy_ip"]; has {
+				tgProxyIP = strings.TrimSpace(stringValue(tg["proxy_ip"]))
+			}
+			tgProxyPort := strings.TrimSpace(fallback(saved["notify_tg_proxy_port"], ""))
+			if _, has := tg["proxy_port"]; has {
+				tgProxyPort = strings.TrimSpace(stringValue(tg["proxy_port"]))
+			}
+			tgProxyUser := strings.TrimSpace(fallback(saved["notify_tg_proxy_user"], ""))
+			if _, has := tg["proxy_user"]; has {
+				tgProxyUser = strings.TrimSpace(stringValue(tg["proxy_user"]))
+			}
+			tgChatID := strings.TrimSpace(fallback(saved["notify_tg_chat_id"], ""))
+			if _, has := tg["chat_id"]; has {
+				tgChatID = strings.TrimSpace(stringValue(tg["chat_id"]))
+			}
+			tgAllowed := strings.TrimSpace(fallback(saved["notify_tg_allowed_user_ids"], ""))
+			if _, has := tg["allowed_user_ids"]; has {
+				tgAllowed = strings.TrimSpace(stringValue(tg["allowed_user_ids"]))
+			}
+			tgEnabled := settingBool(saved["notify_tg_enabled"], false)
+			if _, has := tg["enabled"]; has {
+				tgEnabled = truthy(tg["enabled"])
+			}
+			for key, value := range map[string]any{"notify_tg_enabled": bool01(tgEnabled), "notify_tg_chat_id": tgChatID, "notify_tg_proxy_type": tgProxyType, "notify_tg_proxy_url": tgProxyURL, "notify_tg_proxy_ip": tgProxyIP, "notify_tg_proxy_port": tgProxyPort, "notify_tg_proxy_user": tgProxyUser, "notify_tg_allowed_user_ids": tgAllowed, "notify_tg_confirm_ttl": maxInt(number(tg["confirm_ttl"], 60), 30)} {
 				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 					return err
 				}
@@ -1362,7 +1833,15 @@ func (s *Server) saveConfig(data map[string]any) error {
 			}
 		}
 		if webhook, ok := notify["webhook"].(map[string]any); ok {
-			for key, value := range map[string]any{"notify_wh_enabled": bool01(webhook["enabled"]), "notify_wh_preset": fallback(stringValue(webhook["preset"]), "custom"), "notify_wh_url": webhook["url"], "notify_wh_method": webhook["method"], "notify_wh_request_type": webhook["request_type"], "notify_wh_body": webhook["body"]} {
+			whURL := strings.TrimSpace(fallback(saved["notify_wh_url"], ""))
+			if _, has := webhook["url"]; has {
+				whURL = strings.TrimSpace(stringValue(webhook["url"]))
+			}
+			whEnabled := settingBool(saved["notify_wh_enabled"], false)
+			if _, has := webhook["enabled"]; has {
+				whEnabled = truthy(webhook["enabled"])
+			}
+			for key, value := range map[string]any{"notify_wh_enabled": bool01(whEnabled), "notify_wh_preset": fallback(stringValue(webhook["preset"]), fallback(saved["notify_wh_preset"], "custom")), "notify_wh_url": whURL, "notify_wh_method": fallback(stringValue(webhook["method"]), fallback(saved["notify_wh_method"], "POST")), "notify_wh_request_type": fallback(stringValue(webhook["request_type"]), fallback(saved["notify_wh_request_type"], "JSON")), "notify_wh_body": stringValue(webhook["body"])} {
 				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 					return err
 				}
@@ -1372,13 +1851,26 @@ func (s *Server) saveConfig(data map[string]any) error {
 			}
 		}
 		if bark, ok := notify["bark"].(map[string]any); ok {
-			barkURL := fallback(strings.TrimSpace(stringValue(bark["url"])), fallback(strings.TrimSpace(stringValue(bark["endpoint"])), "https://api.day.app"))
+			barkURL := normalizeBarkURL(saved["notify_bark_url"])
+			_, hasU := bark["url"]
+			_, hasE := bark["endpoint"]
+			if hasU || hasE {
+				barkURL = normalizeBarkURL(fallback(strings.TrimSpace(stringValue(bark["url"])), strings.TrimSpace(stringValue(bark["endpoint"]))))
+			}
+			barkBasicUser := strings.TrimSpace(fallback(saved["notify_bark_basic_user"], ""))
+			if _, has := bark["basic_user"]; has {
+				barkBasicUser = strings.TrimSpace(stringValue(bark["basic_user"]))
+			}
+			barkEnabled := settingBool(saved["notify_bark_enabled"], false)
+			if _, has := bark["enabled"]; has {
+				barkEnabled = truthy(bark["enabled"])
+			}
 			for key, value := range map[string]any{
-				"notify_bark_enabled":    bool01(bark["enabled"]),
+				"notify_bark_enabled":    bool01(barkEnabled),
 				"notify_bark_url":        barkURL,
 				"notify_bark_group":      fallback(stringValue(bark["group"]), "ECS控制台"),
 				"notify_bark_sound":      stringValue(bark["sound"]),
-				"notify_bark_basic_user": stringValue(bark["basic_user"]),
+				"notify_bark_basic_user": barkBasicUser,
 			} {
 				if err := s.Store.SetSetting(key, fmt.Sprint(value)); err != nil {
 					return err
@@ -1414,9 +1906,11 @@ func (s *Server) saveAccounts(data map[string]any) ([]string, error) {
 		for _, v := range raw {
 			b, _ := json.Marshal(v)
 			var g app.AccountGroup
-			if json.Unmarshal(b, &g) != nil || strings.TrimSpace(g.AccessKeyID) == "" || strings.TrimSpace(g.RegionID) == "" {
+			if json.Unmarshal(b, &g) != nil || strings.TrimSpace(g.AccessKeyID) == "" || strings.TrimSpace(g.RegionID) == "" || !validServerRegionID(g.RegionID) {
 				return warnings, fmt.Errorf("账号或地域格式无效，请检查输入")
 			}
+			g.AccessKeyID = strings.TrimSpace(g.AccessKeyID)
+			g.RegionID = strings.TrimSpace(g.RegionID)
 			if g.ScheduleEnabled && g.ScheduleMode == "windows" {
 				if err := worker.ValidateWindows(g.Windows); err != nil {
 					return warnings, err
@@ -1426,12 +1920,18 @@ func (s *Server) saveAccounts(data map[string]any) ([]string, error) {
 			}
 			{
 				if g.AccessKeySecret == "********" {
+					matched := false
 					if old, _ := s.Store.LoadGroups(); old != nil {
 						for _, o := range old {
-							if o.GroupKey == g.GroupKey {
+							if o.GroupKey == g.GroupKey && o.AccessKeyID == g.AccessKeyID && strings.EqualFold(o.RegionID, g.RegionID) && o.AccessKeySecret != "" && o.AccessKeySecret != "********" {
 								g.AccessKeySecret = o.AccessKeySecret
+								matched = true
+								break
 							}
 						}
+					}
+					if !matched {
+						return warnings, fmt.Errorf("修改 AccessKeyId 或地域后，请重新输入完整的 AccessKey Secret")
 					}
 				}
 				if g.AccessKeyID != "" && g.RegionID != "" {
@@ -1568,12 +2068,16 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 		s.error(w, 400, "账号组不存在")
 		return
 	}
-	regionID := stringValue(data["regionId"])
+	regionID := strings.TrimSpace(stringValue(data["regionId"]))
 	if regionID == "" {
-		regionID = group.RegionID
+		regionID = strings.TrimSpace(group.RegionID)
 	}
 	if regionID == "" {
 		s.error(w, 400, "请选择区域")
+		return
+	}
+	if !app.ValidRegionID(regionID) {
+		s.error(w, 400, "地域 ID 格式无效")
 		return
 	}
 	osKey := stringValue(data["osKey"])
@@ -1757,6 +2261,21 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 			delete(s.previews, k)
 		}
 	}
+	for len(s.previews) >= 64 {
+		oldestKey := ""
+		var oldestTS int64 = math.MaxInt64
+		for k, existing := range s.previews {
+			ts := int64(numberFloat(existing["_previewCreatedAt"]))
+			if oldestKey == "" || ts < oldestTS {
+				oldestKey = k
+				oldestTS = ts
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.previews, oldestKey)
+	}
 	s.previews[id] = data
 	s.mu.Unlock()
 	minDisk, maxDisk := number(data["systemDiskMin"], 20), number(data["systemDiskMax"], 32768)
@@ -1826,9 +2345,13 @@ func (s *Server) diskOptions(w http.ResponseWriter, r *http.Request, data map[st
 		s.error(w, 400, "账号组不存在")
 		return
 	}
-	regionID := stringValue(data["regionId"])
+	regionID := strings.TrimSpace(stringValue(data["regionId"]))
 	if regionID == "" {
-		regionID = group.RegionID
+		regionID = strings.TrimSpace(group.RegionID)
+	}
+	if !app.ValidRegionID(regionID) {
+		s.error(w, 400, "地域 ID 格式无效")
+		return
 	}
 	instanceType := stringValue(data["instanceType"])
 	if instanceType == "" {
@@ -1873,14 +2396,14 @@ func (s *Server) diskOptions(w http.ResponseWriter, r *http.Request, data map[st
 	}
 	s.json(w, 200, map[string]any{"success": true, "data": map[string]any{"options": options, "regionId": regionID, "zoneId": zoneID, "instanceType": instanceType}})
 }
-func (s *Server) task(w http.ResponseWriter, r *http.Request) {
-	taskID := r.URL.Query().Get("taskId")
+func (s *Server) task(w http.ResponseWriter, r *http.Request, data map[string]any, consume bool) {
+	taskID := fallback(stringValue(data["taskId"]), r.URL.Query().Get("taskId"))
 	task, err := s.Store.GetTask(taskID)
 	if errors.Is(err, os.ErrNotExist) || err != nil {
 		s.error(w, 404, "任务不存在")
 		return
 	}
-	if task.Status == "success" && r.URL.Query().Get("peek") != "1" {
+	if consume && task.Status == "success" {
 		if consumed, consumeErr := s.Store.ConsumeTaskPassword(taskID); consumeErr == nil {
 			task = consumed
 		} else {
@@ -2304,6 +2827,14 @@ func (s *Server) syncGroup(groupKey string) (int, error) {
 
 func (s *Server) fetchInstances(w http.ResponseWriter, data map[string]any) {
 	accessKey, secret, region := stringValue(data["accessKeyId"]), stringValue(data["accessKeySecret"]), stringValue(data["regionId"])
+	if accessKey == "" || secret == "" || region == "" {
+		s.error(w, 400, "AK、Secret 和区域不能为空")
+		return
+	}
+	if !app.ValidRegionID(region) {
+		s.error(w, 400, "地域 ID 格式无效")
+		return
+	}
 	if secret == "********" {
 		var err error
 		secret, err = s.resolveMaskedAccountSecret(data, accessKey, region)
@@ -2311,10 +2842,6 @@ func (s *Server) fetchInstances(w http.ResponseWriter, data map[string]any) {
 			s.error(w, 400, err.Error())
 			return
 		}
-	}
-	if accessKey == "" || secret == "" || region == "" {
-		s.error(w, 400, "AK、Secret 和区域不能为空")
-		return
 	}
 	var client cloud.Client = cloud.NewRPCService(accessKey, secret, region)
 	if s.CloudFactory != nil {
@@ -2335,6 +2862,14 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request, data map[st
 		return
 	}
 	accessKey, secret, region := stringValue(account["AccessKeyId"]), stringValue(account["AccessKeySecret"]), stringValue(account["regionId"])
+	if accessKey == "" || secret == "" || region == "" {
+		s.error(w, 400, "AK、Secret 和区域不能为空")
+		return
+	}
+	if !app.ValidRegionID(region) {
+		s.error(w, 400, "地域 ID 格式无效")
+		return
+	}
 	if secret == "********" {
 		var err error
 		secret, err = s.resolveMaskedAccountSecret(account, accessKey, region)
@@ -2342,10 +2877,6 @@ func (s *Server) testAccount(w http.ResponseWriter, r *http.Request, data map[st
 			s.error(w, 400, err.Error())
 			return
 		}
-	}
-	if accessKey == "" || secret == "" || region == "" {
-		s.error(w, 400, "AK、Secret 和区域不能为空")
-		return
 	}
 	siteType := fallback(stringValue(account["siteType"]), "china")
 	if siteType != "china" && siteType != "international" {
@@ -2372,7 +2903,7 @@ func (s *Server) resolveMaskedAccountSecret(account map[string]any, accessKey, r
 	}
 	groupKey := stringValue(account["groupKey"])
 	for _, group := range groups {
-		if group.AccessKeyID != accessKey || group.RegionID != region {
+		if group.AccessKeyID != accessKey || !strings.EqualFold(group.RegionID, region) {
 			continue
 		}
 		if groupKey != "" && group.GroupKey != groupKey {
@@ -2392,14 +2923,29 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 	case "send_test_webhook":
 		cfg, _ := data["webhook"].(map[string]any)
 		settings := s.Store.Settings()
+		savedURL := strings.TrimSpace(fallback(settings["notify_wh_url"], ""))
+		inURL := savedURL
+		if cfg != nil {
+			if _, has := cfg["url"]; has && strings.TrimSpace(stringValue(cfg["url"])) != "" {
+				inURL = strings.TrimSpace(stringValue(cfg["url"]))
+			}
+		}
 		headersRaw := stringValue(cfg["headers"])
 		if headersRaw == "********" {
+			if settings["notify_wh_headers"] != "" && inURL != savedURL {
+				s.error(w, http.StatusBadRequest, "修改 Webhook 地址后，请重新输入自定义请求头密钥")
+				return
+			}
 			headersRaw, _ = s.Store.OpenSecret(settings["notify_wh_headers"])
+		}
+		if _, urlErr := app.ValidateOutboundURL(inURL, true); urlErr != nil {
+			s.error(w, http.StatusBadRequest, "Webhook 地址无效: "+urlErr.Error())
+			return
 		}
 		evCfg := notify.EventConfig{
 			WebhookEnabled: true,
 			WebhookPreset:  fallback(stringValue(cfg["preset"]), settings["notify_wh_preset"]),
-			WebhookURL:     fallback(stringValue(cfg["url"]), settings["notify_wh_url"]),
+			WebhookURL:     inURL,
 			WebhookMethod:  fallback(stringValue(cfg["method"]), settings["notify_wh_method"]),
 			WebhookType:    fallback(stringValue(cfg["request_type"]), settings["notify_wh_request_type"]),
 			WebhookHeaders: headersRaw,
@@ -2415,18 +2961,57 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 		err = notify.WebhookEvent(ctx, evCfg, testEvent)
 	case "send_test_telegram":
 		cfg, _ := data["telegram"].(map[string]any)
-		token := stringValue(cfg["token"])
-		if token == "********" {
-			token, _ = s.Store.OpenSecret(s.Store.GetSetting("notify_tg_token", ""))
-		}
 		settings := s.Store.Settings()
-		proxyType := fallback(stringValue(cfg["proxy_type"]), settings["notify_tg_proxy_type"])
-		proxyURL := fallback(stringValue(cfg["proxy_url"]), settings["notify_tg_proxy_url"])
-		proxyIP := fallback(stringValue(cfg["proxy_ip"]), settings["notify_tg_proxy_ip"])
-		proxyPort := fallback(stringValue(cfg["proxy_port"]), settings["notify_tg_proxy_port"])
-		proxyUser := fallback(stringValue(cfg["proxy_user"]), settings["notify_tg_proxy_user"])
+		savedType := normalizeTelegramProxyType(settings["notify_tg_proxy_type"])
+		savedURL := strings.TrimSpace(fallback(settings["notify_tg_proxy_url"], ""))
+		savedIP := strings.TrimSpace(fallback(settings["notify_tg_proxy_ip"], ""))
+		savedPort := strings.TrimSpace(fallback(settings["notify_tg_proxy_port"], ""))
+		savedUser := strings.TrimSpace(fallback(settings["notify_tg_proxy_user"], ""))
+
+		proxyType := savedType
+		if cfg != nil {
+			if rawT := stringValue(cfg["proxy_type"]); rawT != "" {
+				proxyType = normalizeTelegramProxyType(rawT)
+			}
+		}
+		proxyURL := fallback(stringValue(cfg["proxy_url"]), savedURL)
+		proxyIP := fallback(stringValue(cfg["proxy_ip"]), savedIP)
+		proxyPort := fallback(stringValue(cfg["proxy_port"]), savedPort)
+		proxyUser := fallback(stringValue(cfg["proxy_user"]), savedUser)
+		if cfg != nil {
+			if _, has := cfg["proxy_url"]; has {
+				proxyURL = strings.TrimSpace(stringValue(cfg["proxy_url"]))
+			}
+			if _, has := cfg["proxy_ip"]; has {
+				proxyIP = strings.TrimSpace(stringValue(cfg["proxy_ip"]))
+			}
+			if _, has := cfg["proxy_port"]; has {
+				proxyPort = strings.TrimSpace(stringValue(cfg["proxy_port"]))
+			}
+			if _, has := cfg["proxy_user"]; has {
+				proxyUser = strings.TrimSpace(stringValue(cfg["proxy_user"]))
+			}
+		}
+
+		token := stringValue(cfg["token"])
+		useStoredToken := (token == "" || token == "********") && settings["notify_tg_token"] != ""
 		proxyPass := stringValue(cfg["proxy_pass"])
-		if proxyPass == "" || proxyPass == "********" {
+		useStoredPass := (proxyPass == "" || proxyPass == "********") && settings["notify_tg_proxy_pass"] != ""
+		if (useStoredToken || useStoredPass) &&
+			(proxyType != savedType || proxyURL != savedURL || proxyIP != savedIP || proxyPort != savedPort || proxyUser != savedUser) {
+			s.error(w, http.StatusBadRequest, "修改 Telegram 代理设置后，请重新输入完整的 Bot Token / 代理密码")
+			return
+		}
+		if proxyType == "url" && proxyURL != "" {
+			if _, urlErr := app.ValidateOutboundURL(proxyURL, true); urlErr != nil {
+				s.error(w, http.StatusBadRequest, "Telegram 反代地址无效: "+urlErr.Error())
+				return
+			}
+		}
+		if useStoredToken {
+			token, _ = s.Store.OpenSecret(settings["notify_tg_token"])
+		}
+		if useStoredPass {
 			proxyPass, _ = s.Store.OpenSecret(settings["notify_tg_proxy_pass"])
 		}
 		client, clientErr := notify.NewTelegramClient(token, proxyType, proxyURL, proxyIP, proxyPort, proxyUser, proxyPass)
@@ -2437,12 +3022,25 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 		}
 	case "send_test_email":
 		settings := s.Store.Settings()
-		host := fallback(stringValue(data["host"]), settings["notify_host"])
-		port := number(data["port"], numberString(settings["notify_port"], 465))
-		user := fallback(stringValue(data["username"]), settings["notify_username"])
-		secure := fallback(stringValue(data["secure"]), settings["notify_secure"])
+		savedHost := strings.TrimSpace(fallback(settings["notify_host"], ""))
+		savedPort := numberString(settings["notify_port"], 465)
+		savedUser := strings.TrimSpace(fallback(settings["notify_username"], ""))
+		savedSecure := normalizeSMTPSecure(settings["notify_secure"])
+
+		host := fallback(stringValue(data["host"]), savedHost)
+		port := number(data["port"], savedPort)
+		user := fallback(stringValue(data["username"]), savedUser)
+		secure := savedSecure
+		if rawSec := stringValue(data["secure"]); rawSec != "" {
+			secure = normalizeSMTPSecure(rawSec)
+		}
 		password := stringValue(data["password"])
-		if password == "" || password == "********" {
+		useStoredPass := (password == "" || password == "********") && settings["notify_password"] != ""
+		if useStoredPass && (host != savedHost || port != savedPort || user != savedUser || secure != savedSecure) {
+			s.error(w, http.StatusBadRequest, "修改 SMTP 服务器或账号后，请重新输入邮箱密码")
+			return
+		}
+		if useStoredPass {
 			password, _ = s.Store.OpenSecret(settings["notify_password"])
 		}
 		to := fallback(stringValue(data["email"]), settings["notify_email"])
@@ -2450,18 +3048,40 @@ func (s *Server) testNotification(w http.ResponseWriter, action string, data map
 	case "send_test_bark":
 		cfg, _ := data["bark"].(map[string]any)
 		settings := s.Store.Settings()
-		serverURL := fallback(stringValue(cfg["url"]), fallback(stringValue(cfg["endpoint"]), fallback(settings["notify_bark_url"], "https://api.day.app")))
+		savedURL := normalizeBarkURL(settings["notify_bark_url"])
+		savedBasicUser := strings.TrimSpace(fallback(settings["notify_bark_basic_user"], ""))
+
+		rawInURL := fallback(stringValue(cfg["url"]), stringValue(cfg["endpoint"]))
+		serverURL := savedURL
+		if rawInURL != "" {
+			serverURL = normalizeBarkURL(rawInURL)
+		}
+		basicUser := savedBasicUser
+		if cfg != nil {
+			if _, has := cfg["basic_user"]; has {
+				basicUser = strings.TrimSpace(stringValue(cfg["basic_user"]))
+			}
+		}
 		devKey := stringValue(cfg["device_key"])
-		if devKey == "" || devKey == "********" {
+		useStoredDevKey := (devKey == "" || devKey == "********") && settings["notify_bark_device_key"] != ""
+		basicPass := stringValue(cfg["basic_pass"])
+		useStoredBasicPass := (basicPass == "" || basicPass == "********") && settings["notify_bark_basic_pass"] != ""
+		if (useStoredDevKey || useStoredBasicPass) && (serverURL != savedURL || basicUser != savedBasicUser) {
+			s.error(w, http.StatusBadRequest, "修改 Bark 服务地址或认证账号后，请重新输入完整的密钥/密码")
+			return
+		}
+		if _, urlErr := app.ValidateOutboundURL(serverURL, true); urlErr != nil {
+			s.error(w, http.StatusBadRequest, "Bark 服务地址无效: "+urlErr.Error())
+			return
+		}
+		if useStoredDevKey {
 			devKey, _ = s.Store.OpenSecret(settings["notify_bark_device_key"])
+		}
+		if useStoredBasicPass {
+			basicPass, _ = s.Store.OpenSecret(settings["notify_bark_basic_pass"])
 		}
 		group := fallback(stringValue(cfg["group"]), fallback(settings["notify_bark_group"], "ECS控制台"))
 		sound := fallback(stringValue(cfg["sound"]), settings["notify_bark_sound"])
-		basicUser := fallback(stringValue(cfg["basic_user"]), settings["notify_bark_basic_user"])
-		basicPass := stringValue(cfg["basic_pass"])
-		if basicPass == "" || basicPass == "********" {
-			basicPass, _ = s.Store.OpenSecret(settings["notify_bark_basic_pass"])
-		}
 		err = notify.Bark(ctx, serverURL, devKey, group, sound, basicUser, basicPass, "ECS 控制台测试通知", "Bark 独立推送通道连接正常。")
 	}
 	if err != nil {
@@ -2520,11 +3140,15 @@ func (s *Server) uploadLogo(w http.ResponseWriter, r *http.Request) {
 	s.json(w, 200, map[string]any{"success": true, "url": "index.php?action=brand_logo"})
 }
 
+func (s *Server) cookieSecure(r *http.Request) bool {
+	return s.CookieSecure || (r != nil && r.TLS != nil) || strings.EqualFold(s.requestScheme(r), "https")
+}
+
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if id := cookieID(r); id != "" {
 		s.Store.DeleteSession(id)
 	}
-	http.SetCookie(w, &http.Cookie{Name: "ecs_session", MaxAge: -1, Path: "/"})
+	http.SetCookie(w, &http.Cookie{Name: "ecs_session", Value: "", MaxAge: -1, Path: "/", HttpOnly: true, Secure: s.cookieSecure(r), SameSite: http.SameSiteLaxMode})
 	s.json(w, 200, map[string]any{"success": true})
 }
 func (s *Server) authenticated(r *http.Request) bool { _, ok := s.session(r); return ok }
@@ -2546,7 +3170,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		ua = r.UserAgent()
 	}
 	_ = s.Store.CreateSessionWithMeta(id, csrf, ip, ua, 12*time.Hour)
-	http.SetCookie(w, &http.Cookie{Name: "ecs_session", Value: id, Path: "/", HttpOnly: true, Secure: s.CookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: 43200})
+	http.SetCookie(w, &http.Cookie{Name: "ecs_session", Value: id, Path: "/", HttpOnly: true, Secure: s.cookieSecure(r), SameSite: http.SameSiteLaxMode, MaxAge: 43200})
 	w.Header().Set("X-CSRF-Token", csrf)
 }
 func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
@@ -2556,15 +3180,26 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 		s.error(w, 403, "CSRF token 无效")
 		return false
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && !sameOriginHost(origin, s.forwardedHost(r)) {
-		s.error(w, 403, "请求来源不受信任")
-		return false
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		host := s.forwardedHost(r)
+		allowed := host != "" && sameOriginHost(origin, s.requestOrigin(r, host))
+		if !allowed {
+			if cleanPub, err := validatePublicURL(s.Store.GetSetting("public_url", "")); err == nil && cleanPub != "" {
+				if pu, pErr := url.Parse(cleanPub); pErr == nil && pu.Host != "" {
+					allowed = sameOriginHost(origin, pu.Scheme+"://"+pu.Host)
+				}
+			}
+		}
+		if !allowed {
+			s.error(w, 403, "请求来源不受信任")
+			return false
+		}
 	}
 	return true
 }
 func (s *Server) mutating(a string) bool {
 	switch a {
-	case "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup", "create_probe_token", "set_probe_mode", "delete_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now":
+	case "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "consume_ecs_create_task", "fetch_instances", "test_account", "preview_ecs_create", "get_bill_details", "get_vnc_url", "get_ecs_disk_options", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup", "create_probe_token", "set_probe_mode", "delete_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now":
 		return true
 	}
 	return false
@@ -2596,7 +3231,7 @@ func accountDisplay(account app.Account) string {
 	if account.InstanceID != "" {
 		return account.InstanceID
 	}
-	return account.AccessKeyID
+	return maskKey(account.AccessKeyID)
 }
 
 func (s *Server) saveSecretField(key string, data map[string]any, field string) error {
@@ -2635,7 +3270,7 @@ func notificationSettings(m map[string]string) map[string]any {
 		"daily_enabled": settingBool(m["notify_daily_enabled"], false), "daily_time": fallback(m["notify_daily_time"], "00:00"),
 		"telegram": map[string]any{
 			"enabled": settingBool(m["notify_tg_enabled"], false), "token": masked(m["notify_tg_token"]),
-			"chat_id": m["notify_tg_chat_id"], "proxy_type": fallback(m["notify_tg_proxy_type"], "none"),
+			"chat_id": m["notify_tg_chat_id"], "proxy_type": normalizeTelegramProxyType(m["notify_tg_proxy_type"]),
 			"proxy_url": m["notify_tg_proxy_url"], "proxy_ip": m["notify_tg_proxy_ip"], "proxy_port": m["notify_tg_proxy_port"],
 			"proxy_user": m["notify_tg_proxy_user"], "proxy_pass": masked(m["notify_tg_proxy_pass"]),
 			"allowed_user_ids": m["notify_tg_allowed_user_ids"], "confirm_ttl": numberString(m["notify_tg_confirm_ttl"], 60),
@@ -2804,13 +3439,26 @@ func expectedOrigin(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-func sameOriginHost(origin, requestHost string) bool {
-	origin = strings.TrimPrefix(strings.TrimPrefix(origin, "https://"), "http://")
-	return strings.EqualFold(strings.TrimSuffix(origin, "/"), requestHost)
+func sameOriginHost(origin, expected string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if strings.Contains(expected, "://") {
+		exp, expErr := url.Parse(strings.TrimSpace(expected))
+		if expErr != nil || exp.Scheme == "" || exp.Host == "" {
+			return false
+		}
+		return strings.EqualFold(u.Scheme, exp.Scheme) && strings.EqualFold(u.Host, exp.Host)
+	}
+	return strings.EqualFold(u.Host, strings.TrimSpace(expected))
 }
 func number(v any, fallback int) int {
 	switch n := v.(type) {
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return fallback
+		}
 		return int(n)
 	case int:
 		return n
@@ -2835,20 +3483,35 @@ func numberString(v string, fallback int) int {
 	return fallback
 }
 func numberFloat(v any) float64 {
+	var out float64
 	switch value := v.(type) {
 	case float64:
-		return value
+		out = value
 	case float32:
-		return float64(value)
+		out = float64(value)
 	case int:
 		return float64(value)
 	case int64:
 		return float64(value)
+	case json.Number:
+		parsed, err := value.Float64()
+		if err != nil {
+			return 0
+		}
+		out = parsed
 	case string:
-		parsed, _ := strconv.ParseFloat(value, 64)
-		return parsed
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil {
+			return 0
+		}
+		out = parsed
+	default:
+		return 0
 	}
-	return 0
+	if math.IsNaN(out) || math.IsInf(out, 0) {
+		return 0
+	}
+	return out
 }
 func mapPercent(used, total float64) float64 {
 	if total <= 0 {

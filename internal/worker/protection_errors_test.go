@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,13 @@ import (
 	"github.com/clawpai/CDT-ecs/internal/cloud"
 	"github.com/clawpai/CDT-ecs/internal/store"
 )
+
+func TestMain(m *testing.M) {
+	app.SetAllowLoopbackForTest(true)
+	code := m.Run()
+	app.SetAllowLoopbackForTest(false)
+	os.Exit(code)
+}
 
 func TestTrafficErrorNotificationsReflectFinalProtectionState(t *testing.T) {
 	networkErr := fmt.Errorf("CMS failed: %w", &url.Error{Op: "Get", URL: "https://metrics.aliyuncs.com/?AccessKeyId=dummy&Signature=dummy", Err: context.DeadlineExceeded})
@@ -35,6 +44,10 @@ func TestTrafficErrorNotificationsReflectFinalProtectionState(t *testing.T) {
 		{name: "CDT threshold still stops", cmsErr: networkErr, used: 120, stops: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			prevLoopback := app.IsAllowedOutboundAddr(netip.MustParseAddr("127.0.0.1"))
+			app.SetAllowLoopbackForTest(true)
+			t.Cleanup(func() { app.SetAllowLoopbackForTest(prevLoopback) })
+
 			st, err := store.Open(t.TempDir())
 			if err != nil {
 				t.Fatal(err)

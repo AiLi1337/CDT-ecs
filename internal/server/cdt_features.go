@@ -297,6 +297,9 @@ func parseInt64Slice(raw any) []int64 {
 	if !ok {
 		return nil
 	}
+	if len(arr) > 1000 {
+		arr = arr[:1000]
+	}
 	out := make([]int64, 0, len(arr))
 	for _, item := range arr {
 		id := int64(number(item, 0))

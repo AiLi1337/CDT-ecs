@@ -2,15 +2,53 @@
 set -eu
 
 data_dir="${ECS_DATA_DIR:-/var/lib/ecs-controller}"
-mkdir -p "$data_dir"
+if [ -L "$data_dir" ]; then
+    echo "Refusing to use symlinked data directory: $data_dir" >&2
+    exit 1
+fi
 
-# Keep legacy bind-mounted data readable without making the app process root.
-if [ ! -f "$data_dir/data.sqlite" ] && [ -f /migration-data/data.sqlite ]; then
-    cp -p /migration-data/data.sqlite "$data_dir/data.sqlite"
-    if [ ! -f "$data_dir/.secret_encryption.key" ] && [ -f /migration-data/.secret_encryption.key ]; then
-        cp -p /migration-data/.secret_encryption.key "$data_dir/.secret_encryption.key"
+mkdir -p "$data_dir"
+if [ -L "$data_dir" ]; then
+    echo "Refusing to use symlinked data directory: $data_dir" >&2
+    exit 1
+fi
+chown -h ecs-controller:ecs-controller "$data_dir"
+chmod 0700 "$data_dir"
+
+# Migrate legacy bind-mounted regular files safely without root symlink-following
+# writes or recursive chown across untrusted paths.
+if [ ! -L /migration-data ] \
+    && [ ! -e "$data_dir/data.sqlite" ] && [ ! -L "$data_dir/data.sqlite" ] \
+    && [ -f /migration-data/data.sqlite ] && [ ! -L /migration-data/data.sqlite ]; then
+    su-exec ecs-controller:ecs-controller sh -eu -c 'umask 077; cat > "$1/data.sqlite"' sh "$data_dir" < /migration-data/data.sqlite
+    if [ ! -e "$data_dir/.secret_encryption.key" ] && [ ! -L "$data_dir/.secret_encryption.key" ] \
+        && [ -f /migration-data/.secret_encryption.key ] && [ ! -L /migration-data/.secret_encryption.key ]; then
+        su-exec ecs-controller:ecs-controller sh -eu -c 'umask 077; cat > "$1/.secret_encryption.key"' sh "$data_dir" < /migration-data/.secret_encryption.key
     fi
 fi
 
-chown -R ecs-controller:ecs-controller "$data_dir"
-exec su-exec ecs-controller:ecs-controller /app/ecs-controller
+for state_file in "$data_dir/.secret_encryption.key" "$data_dir/data.sqlite" "$data_dir/data.sqlite-wal" "$data_dir/data.sqlite-shm" "$data_dir/brand_logo"; do
+    if [ -L "$state_file" ]; then
+        echo "Refusing to start with symlinked state file: $state_file" >&2
+        exit 1
+    fi
+    if [ -f "$state_file" ]; then
+        chown -h ecs-controller:ecs-controller "$state_file"
+        chmod 0600 "$state_file"
+    fi
+done
+
+if [ -L "$data_dir/backups" ]; then
+    echo "Refusing to start with symlinked backups directory: $data_dir/backups" >&2
+    exit 1
+fi
+if [ -d "$data_dir/backups" ]; then
+    chown -h ecs-controller:ecs-controller "$data_dir/backups"
+    chmod 0700 "$data_dir/backups"
+fi
+
+if [ "$#" -eq 0 ]; then
+    set -- /app/ecs-controller
+fi
+
+exec su-exec ecs-controller:ecs-controller "$@"
