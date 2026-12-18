@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeProvider func(*http.Request) (*http.Response, error)
@@ -138,5 +139,116 @@ func TestDescribeInstanceVncURLValidation(t *testing.T) {
 		if got, err := s.DescribeInstanceVncURL(context.Background(), "cn-hongkong", "i-test"); err == nil {
 			t.Fatalf("expected untrusted VncUrl %q to be rejected, got %q", badVNC, got)
 		}
+	}
+}
+
+func TestPrepareNetworkWaitsForPendingVSwitchAndRunInstancesRetriesIncorrectVSwitchStatus(t *testing.T) {
+	prevInterval := networkRetryInterval
+	networkRetryInterval = 5 * time.Millisecond
+	defer func() { networkRetryInterval = prevInterval }()
+
+	var vpcPolls, vswitchPolls, runAttempts atomic.Int32
+	var seenClientToken string
+
+	vpcTransport := fakeProvider(func(r *http.Request) (*http.Response, error) {
+		action := r.URL.Query().Get("Action")
+		switch action {
+		case "CreateVpc":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"RequestId":"r-vpc","VpcId":"vpc-new-1"}`))}, nil
+		case "DescribeVpcs":
+			status := "Pending"
+			if vpcPolls.Add(1) >= 2 {
+				status = "Available"
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"Vpcs":{"Vpc":[{"VpcId":"vpc-new-1","Status":"` + status + `"}]}}`))}, nil
+		case "CreateVSwitch":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"RequestId":"r-vsw","VSwitchId":"vsw-new-1"}`))}, nil
+		case "DescribeVSwitches":
+			status := "Pending"
+			if vswitchPolls.Add(1) >= 3 {
+				status = "Available"
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"VSwitches":{"VSwitch":[{"VSwitchId":"vsw-new-1","Status":"` + status + `"}]}}`))}, nil
+		default:
+			t.Fatalf("unexpected VPC action %q", action)
+			return nil, nil
+		}
+	})
+
+	ecsTransport := fakeProvider(func(r *http.Request) (*http.Response, error) {
+		_ = r.ParseForm()
+		action := r.URL.Query().Get("Action")
+		if action == "" {
+			action = r.FormValue("Action")
+		}
+		switch action {
+		case "CreateSecurityGroup":
+			if vswitchPolls.Load() < 3 {
+				t.Fatalf("CreateSecurityGroup called before VSwitch became Available (polls=%d)", vswitchPolls.Load())
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"RequestId":"r-sg","SecurityGroupId":"sg-new-1"}`))}, nil
+		case "AuthorizeSecurityGroup":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"RequestId":"r-auth"}`))}, nil
+		case "RunInstances":
+			tok := r.FormValue("ClientToken")
+			if tok == "" {
+				tok = r.URL.Query().Get("ClientToken")
+			}
+			if seenClientToken == "" {
+				seenClientToken = tok
+			} else if seenClientToken != tok {
+				t.Fatalf("RunInstances retry changed ClientToken: %q vs %q", seenClientToken, tok)
+			}
+			if runAttempts.Add(1) < 3 {
+				return &http.Response{
+					StatusCode: 400,
+					Body:       io.NopCloser(strings.NewReader(`{"Code":"IncorrectVSwitchStatus","Message":"The current status of vSwitch does not support this operation."}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: 200,
+				Body:       io.NopCloser(strings.NewReader(`{"RequestId":"r-run","InstanceIdSets":{"InstanceIdSet":["i-created-ok"]}}`)),
+			}, nil
+		default:
+			t.Fatalf("unexpected ECS action %q", action)
+			return nil, nil
+		}
+	})
+
+	svc := NewRPCService("ak-test", "sk-test", "cn-hongkong")
+	svc.VPC.HTTPClient = &http.Client{Transport: vpcTransport}
+	svc.ECS.HTTPClient = &http.Client{Transport: ecsTransport}
+
+	vpcID, vswID, sgID, err := svc.PrepareNetworkForPort(context.Background(), "cn-hongkong", "192.168.0.0/16", "cn-hongkong-b", "203.0.113.10/32", 22)
+	if err != nil {
+		t.Fatalf("PrepareNetworkForPort failed: %v", err)
+	}
+	if vpcID != "vpc-new-1" || vswID != "vsw-new-1" || sgID != "sg-new-1" {
+		t.Fatalf("unexpected network IDs: vpc=%s vsw=%s sg=%s", vpcID, vswID, sgID)
+	}
+	if vswitchPolls.Load() < 3 {
+		t.Fatalf("expected DescribeVSwitches to wait until Available, got %d polls", vswitchPolls.Load())
+	}
+
+	res, err := svc.RunInstances(context.Background(), RunRequest{
+		RegionID:        "cn-hongkong",
+		ZoneID:          "cn-hongkong-b",
+		InstanceType:    "ecs.e-c1m1.large",
+		ImageID:         "debian_12",
+		InstanceName:    "test-node",
+		VPCID:           vpcID,
+		VSwitchID:       vswID,
+		SecurityGroupID: sgID,
+		DiskCategory:    "cloud_essd_entry",
+		DiskSize:        20,
+		PublicIPMode:    "eip",
+		Password:        "TestPass123!",
+		ClientToken:     "task-token-fixed-1",
+	})
+	if err != nil || res.InstanceID != "i-created-ok" {
+		t.Fatalf("RunInstances should succeed after transient IncorrectVSwitchStatus retries: res=%+v err=%v", res, err)
+	}
+	if runAttempts.Load() != 3 {
+		t.Fatalf("expected 3 RunInstances attempts, got %d", runAttempts.Load())
 	}
 }

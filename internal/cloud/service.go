@@ -259,6 +259,23 @@ func (s *Service) ecsClient(region string) (*RPCClient, error) {
 	return &clone, nil
 }
 
+func (s *Service) vpcClient(region string) (*RPCClient, error) {
+	if s == nil || s.VPC == nil {
+		return nil, fmt.Errorf("vpc client is not configured")
+	}
+	if s.VPC.hasCustomEndpoint() {
+		return s.VPC, nil
+	}
+	ep, err := s.vpcURL(region)
+	if err != nil {
+		return nil, err
+	}
+	clone := *s.VPC
+	clone.Endpoint = ep
+	clone.defaultEndpoint = ep
+	return &clone, nil
+}
+
 func (s *Service) WithSite(siteType string) *Service {
 	copyService := *s
 	if siteType == "international" && s.BSS != nil {
@@ -857,7 +874,39 @@ func (s *Service) RunInstances(ctx context.Context, req RunRequest) (RunResult, 
 			p["SpotDuration"] = strconv.Itoa(req.SpotDuration)
 		}
 	}
-	result, err := s.ECS.Call(ctx, "RunInstances", p)
+	ecsClient, err := s.ecsClient(req.RegionID)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if req.VSwitchID != "" && s.VPC != nil {
+		if vpcClient, vErr := s.vpcClient(req.RegionID); vErr == nil {
+			_ = s.waitVSwitchAvailable(ctx, vpcClient, req.RegionID, req.VSwitchID)
+		}
+	}
+	retryWaits := []time.Duration{
+		1500 * time.Millisecond,
+		2 * time.Second,
+		2500 * time.Millisecond,
+		3 * time.Second,
+		3 * time.Second,
+		4 * time.Second,
+		4 * time.Second,
+		5 * time.Second,
+	}
+	var result map[string]any
+	for attempt := 0; ; attempt++ {
+		result, err = ecsClient.Call(ctx, "RunInstances", p)
+		if err == nil || attempt >= len(retryWaits) || !isTransientNetworkNotReadyErr(err) {
+			break
+		}
+		wait := retryWaits[attempt]
+		if networkRetryInterval < 1500*time.Millisecond {
+			wait = networkRetryInterval
+		}
+		if !sleepWithContext(ctx, wait) {
+			return RunResult{}, ctx.Err()
+		}
+	}
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -1405,27 +1454,104 @@ func deriveVSwitchCIDR(vpcCIDR string) string {
 	return fmt.Sprintf("%d.%d.%d.0/24", ip4[0], ip4[1], ip4[2])
 }
 
+var networkRetryInterval = 1500 * time.Millisecond
+
+func isTransientNetworkNotReadyErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, code := range []string{
+		"incorrectvswitchstatus",
+		"invalidvswitchid.notfound",
+		"incorrectvpcstatus",
+		"invalidvpcid.notfound",
+		"invalidsecuritygroupid.notfound",
+		"invalidsecuritygroupstatus",
+		"operationconflict",
+		"taskconflict",
+		"dependencyviolation",
+	} {
+		if strings.Contains(msg, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func callWithNetworkRetry(ctx context.Context, attempts int, fn func() (map[string]any, error)) (map[string]any, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		res, err := fn()
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+		if i+1 >= attempts || !isTransientNetworkNotReadyErr(err) {
+			return nil, err
+		}
+		if !sleepWithContext(ctx, networkRetryInterval) {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
+}
+
 func (s *Service) PrepareNetwork(ctx context.Context, region, cidr, zone, clientCIDR string) (string, string, string, error) {
 	return s.PrepareNetworkForPort(ctx, region, cidr, zone, clientCIDR, 22)
 }
 
 func (s *Service) PrepareNetworkForPort(ctx context.Context, region, cidr, zone, clientCIDR string, port int) (string, string, string, error) {
+	vpcClient, err := s.vpcClient(region)
+	if err != nil {
+		return "", "", "", err
+	}
+	ecsClient, err := s.ecsClient(region)
+	if err != nil {
+		return "", "", "", err
+	}
 	if strings.TrimSpace(cidr) == "" {
 		cidr = "192.168.0.0/16"
 	}
 	vswitchCIDR := deriveVSwitchCIDR(cidr)
-	vpc, err := s.VPC.Call(ctx, "CreateVpc", map[string]string{"RegionId": region, "CidrBlock": cidr, "VpcName": "ecs-controller"})
+	vpc, err := vpcClient.Call(ctx, "CreateVpc", map[string]string{"RegionId": region, "CidrBlock": cidr, "VpcName": "ecs-controller"})
 	if err != nil {
 		return "", "", "", err
 	}
 	vpcID := stringValue(vpc["VpcId"])
-	s.waitVPCAvailable(ctx, region, vpcID)
-	vs, err := s.VPC.Call(ctx, "CreateVSwitch", map[string]string{"RegionId": region, "VpcId": vpcID, "ZoneId": zone, "CidrBlock": vswitchCIDR, "VSwitchName": "ecs-controller"})
+	if err := s.waitVPCAvailable(ctx, vpcClient, region, vpcID); err != nil {
+		return vpcID, "", "", err
+	}
+	vs, err := callWithNetworkRetry(ctx, 8, func() (map[string]any, error) {
+		return vpcClient.Call(ctx, "CreateVSwitch", map[string]string{"RegionId": region, "VpcId": vpcID, "ZoneId": zone, "CidrBlock": vswitchCIDR, "VSwitchName": "ecs-controller"})
+	})
 	if err != nil {
 		return vpcID, "", "", err
 	}
 	vsID := stringValue(vs["VSwitchId"])
-	sg, err := s.ECS.Call(ctx, "CreateSecurityGroup", map[string]string{"RegionId": region, "VpcId": vpcID, "SecurityGroupName": "ecs-controller"})
+	if err := s.waitVSwitchAvailable(ctx, vpcClient, region, vsID); err != nil {
+		return vpcID, vsID, "", err
+	}
+	sg, err := callWithNetworkRetry(ctx, 6, func() (map[string]any, error) {
+		return ecsClient.Call(ctx, "CreateSecurityGroup", map[string]string{"RegionId": region, "VpcId": vpcID, "SecurityGroupName": "ecs-controller"})
+	})
 	if err != nil {
 		return vpcID, vsID, "", err
 	}
@@ -1434,15 +1560,17 @@ func (s *Service) PrepareNetworkForPort(ctx context.Context, region, cidr, zone,
 		port = 22
 	}
 	if clientCIDR != "" && clientCIDR != "0.0.0.0/0" {
-		if _, authErr := s.ECS.Call(ctx, "AuthorizeSecurityGroup", map[string]string{
-			"RegionId":        region,
-			"SecurityGroupId": sgID,
-			"IpProtocol":      "tcp",
-			"PortRange":       strconv.Itoa(port) + "/" + strconv.Itoa(port),
-			"SourceCidrIp":    clientCIDR,
-			"Policy":          "accept",
-			"Priority":        "1",
-			"Description":     "ecs-controller remote access",
+		if _, authErr := callWithNetworkRetry(ctx, 5, func() (map[string]any, error) {
+			return ecsClient.Call(ctx, "AuthorizeSecurityGroup", map[string]string{
+				"RegionId":        region,
+				"SecurityGroupId": sgID,
+				"IpProtocol":      "tcp",
+				"PortRange":       strconv.Itoa(port) + "/" + strconv.Itoa(port),
+				"SourceCidrIp":    clientCIDR,
+				"Policy":          "accept",
+				"Priority":        "1",
+				"Description":     "ecs-controller remote access",
+			})
 		}); authErr != nil {
 			return vpcID, vsID, sgID, authErr
 		}
@@ -1450,44 +1578,76 @@ func (s *Service) PrepareNetworkForPort(ctx context.Context, region, cidr, zone,
 	return vpcID, vsID, sgID, nil
 }
 
-func (s *Service) waitVPCAvailable(ctx context.Context, region, vpcID string) {
-	if vpcID == "" || s.VPC == nil {
-		return
+func (s *Service) waitVPCAvailable(ctx context.Context, vpcClient *RPCClient, region, vpcID string) error {
+	if vpcID == "" || vpcClient == nil {
+		return nil
 	}
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) {
-		res, err := s.VPC.Call(ctx, "DescribeVpcs", map[string]string{"RegionId": region, "VpcId": vpcID})
+		res, err := vpcClient.Call(ctx, "DescribeVpcs", map[string]string{"RegionId": region, "VpcId": vpcID})
 		if err != nil {
-			return
+			return nil
+		}
+		if _, hasKey := res["Vpcs"]; !hasKey {
+			return nil
 		}
 		vpcs := mapsAt(res, "Vpcs.Vpc")
-		if len(vpcs) == 0 || strings.EqualFold(stringValue(vpcs[0]["Status"]), "Available") {
-			return
+		if len(vpcs) > 0 && strings.EqualFold(stringValue(vpcs[0]["Status"]), "Available") {
+			return nil
 		}
-		timer := time.NewTimer(1500 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
+		if !sleepWithContext(ctx, networkRetryInterval) {
+			return ctx.Err()
 		}
 	}
+	return fmt.Errorf("等待专有网络 %s 就绪超时，请稍后重试", vpcID)
+}
+
+func (s *Service) waitVSwitchAvailable(ctx context.Context, vpcClient *RPCClient, region, vswitchID string) error {
+	if vswitchID == "" || vpcClient == nil {
+		return nil
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		res, err := vpcClient.Call(ctx, "DescribeVSwitches", map[string]string{"RegionId": region, "VSwitchId": vswitchID})
+		if err != nil {
+			return nil
+		}
+		if _, hasKey := res["VSwitches"]; !hasKey {
+			return nil
+		}
+		vswitches := mapsAt(res, "VSwitches.VSwitch")
+		if len(vswitches) > 0 && strings.EqualFold(stringValue(vswitches[0]["Status"]), "Available") {
+			return nil
+		}
+		if !sleepWithContext(ctx, networkRetryInterval) {
+			return ctx.Err()
+		}
+	}
+	return fmt.Errorf("等待交换机 %s 就绪超时（状态仍为 Pending），请稍后重试", vswitchID)
 }
 
 func (s *Service) CleanupNetwork(ctx context.Context, region, vpcID, vswitchID, securityGroupID string) error {
+	vpcClient, vErr := s.vpcClient(region)
+	ecsClient, eErr := s.ecsClient(region)
 	var firstErr error
-	if securityGroupID != "" {
-		if _, err := s.ECS.Call(ctx, "DeleteSecurityGroup", map[string]string{"RegionId": region, "SecurityGroupId": securityGroupID}); err != nil && !IsNotFound(err) {
+	if securityGroupID != "" && eErr == nil {
+		if _, err := callWithNetworkRetry(ctx, 4, func() (map[string]any, error) {
+			return ecsClient.Call(ctx, "DeleteSecurityGroup", map[string]string{"RegionId": region, "SecurityGroupId": securityGroupID})
+		}); err != nil && !IsNotFound(err) {
 			firstErr = err
 		}
 	}
-	if vswitchID != "" {
-		if _, err := s.VPC.Call(ctx, "DeleteVSwitch", map[string]string{"RegionId": region, "VSwitchId": vswitchID}); err != nil && !IsNotFound(err) && firstErr == nil {
+	if vswitchID != "" && vErr == nil {
+		if _, err := callWithNetworkRetry(ctx, 4, func() (map[string]any, error) {
+			return vpcClient.Call(ctx, "DeleteVSwitch", map[string]string{"RegionId": region, "VSwitchId": vswitchID})
+		}); err != nil && !IsNotFound(err) && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if vpcID != "" {
-		if _, err := s.VPC.Call(ctx, "DeleteVpc", map[string]string{"RegionId": region, "VpcId": vpcID}); err != nil && !IsNotFound(err) && firstErr == nil {
+	if vpcID != "" && vErr == nil {
+		if _, err := callWithNetworkRetry(ctx, 4, func() (map[string]any, error) {
+			return vpcClient.Call(ctx, "DeleteVpc", map[string]string{"RegionId": region, "VpcId": vpcID})
+		}); err != nil && !IsNotFound(err) && firstErr == nil {
 			firstErr = err
 		}
 	}

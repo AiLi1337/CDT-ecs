@@ -13,11 +13,11 @@
 
 </div>
 
-> **开源溯源与致谢（Fork 声明）**
-> - 本项目 **Fork 自 [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) 的 `main` 主分支**，保留其单二进制 Go + SQLite 架构、三口径校验模型、费用中心精度对齐与一键晶砂打码设计。
-> - 同时深度融合吸收了 **[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) 的 `main` 主分支**核心特性（4 步向导无损换 IP 与共享带宽包入组、一日一轮/一月一轮排班与空档停机、单机保活运行窗口、显式多域名 DNS 绑定、纯 POSIX 探针与独立 Bark 推送）。
-> - **上游源码作者与贡献者署名**：[`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) 原作者 **青柠**（[@Kori1c](https://github.com/Kori1c) / [@wang4386](https://github.com/wang4386)）及贡献者 [@xixi-zhao](https://github.com/xixi-zhao)、[@kfqkfy](https://github.com/kfqkfy)；[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) 原作者 [@BeacherZ](https://github.com/BeacherZ) 及贡献者 [@PyGuy2](https://github.com/PyGuy2)；整合重构与安全加固维护 [@clawpai](https://github.com/clawpai)（详见文末[完整源码署名清单](#源码署名与第三方开源组件致谢)）。
-> - 在此向两位原作者致以诚挚感谢，本项目继续遵循 [MIT License](LICENSE) 开源共享。
+> **开源溯源与致谢（Fork 声明与项目谱系）**
+> - **初代开源底座**：溯源自 **[`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor)**（NodeSeek 站内首个阿里云 CDT 流量监控与 ECS 自动化控制面板）— 原作者 **青柠**（NodeSeek `@qning` / GitHub [`@wang4386`](https://github.com/wang4386)），以及贡献者 [`@xiamiyu123`](https://github.com/xiamiyu123)、[`@260yinpan`](https://github.com/260yinpan)、[`@GGBondHere`](https://github.com/GGBondHere)、[`@imengying`](https://github.com/imengying)、[`@kfqkfy`](https://github.com/kfqkfy)。
+> - **直接 Fork 分支**：本项目 **Fork 自 [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) 的 `main` 主分支**（基于 `wang4386/CDT-Monitor` 演进）— 作者 [`@Kori1c`](https://github.com/Kori1c) 及贡献者 [`@xixi-zhao`](https://github.com/xixi-zhao)，保留其单二进制 Go + SQLite 架构、三口径校验模型、费用中心精度对齐与一键晶砂打码设计。
+> - **多机编排融合**：同时深度融合吸收了 **[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) 的 `main` 主分支**核心特性 — 原作者 [`@BeacherZ`](https://github.com/BeacherZ) 及贡献者 [`@PyGuy2`](https://github.com/PyGuy2)（4 步向导无损换 IP 与共享带宽包入组、一日一轮/一月一轮排班与空档停机、单机保活运行窗口、显式多域名 DNS 绑定、纯 POSIX 探针与独立 Bark 推送）。
+> - **整合重构与安全加固**：[`@clawpai`](https://github.com/clawpai)（详见文末[完整源码署名清单](#源码署名与第三方开源组件致谢)）。在此向三位上游项目原作者（**青柠 `@wang4386`**、**`@Kori1c`**、**`@BeacherZ`**）及所有社区贡献者致以诚挚感谢，本项目继续遵循 [MIT License](LICENSE) 开源共享。
 
 ---
 
@@ -370,8 +370,9 @@ node tests/browser/privacy.cjs
 
 | 项目仓库 | 原作者与贡献者 | 开源协议 | 源码与特性溯源说明 |
 | :--- | :--- | :--- | :--- |
-| [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller)（`main`） | **青柠**（[@Kori1c](https://github.com/Kori1c) / [@wang4386](https://github.com/wang4386)）、[@xixi-zhao](https://github.com/xixi-zhao)、[@kfqkfy](https://github.com/kfqkfy) | MIT | 单二进制 Go + SQLite 基础架构、阿里云 OpenAPI 签名通信、CDT + CMS 流量保护底座、费用中心（BSS）精度对齐、Passkey 登录、`.ecsbkp` 加密备份与晶砂隐私打码设计 |
-| [`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management)（`main`） | [@BeacherZ](https://github.com/BeacherZ)、[@PyGuy2](https://github.com/PyGuy2) | MIT | 4 步向导无损更换 EIP（含共享带宽包入组与旧 IP 保留回退）、联合换班（`0–24h` 时刻表 / `1–31` 日轮值 / 空档停机 / 启动故障顺延）、整点流量均衡、单机保活运行窗口、显式多域名 DNS 绑定、`vnStat` 分钟级探针校准与独立 Bark 推送方案 |
+| [`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor)（`main`） | **青柠**（NodeSeek `@qning` / [`@wang4386`](https://github.com/wang4386)）、[`@xiamiyu123`](https://github.com/xiamiyu123)、[`@260yinpan`](https://github.com/260yinpan)、[`@GGBondHere`](https://github.com/GGBondHere)、[`@imengying`](https://github.com/imengying)、[`@kfqkfy`](https://github.com/kfqkfy) | MIT | 初代单机 Go + SQLite 阿里云 CDT 流量监控与 ECS 自动化控制底座（NodeSeek 站内首个 CDT 面板），奠定同账号流量池共享去重、`KeepCharging`/`StopCharging` 停机策略、CNY/USD 账单余额缓存、分级 API Key、WebDAV/S3 加密备份与多渠道通知基础架构 |
+| [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller)（`main`） | [`@Kori1c`](https://github.com/Kori1c)、[`@xixi-zhao`](https://github.com/xixi-zhao) | MIT | 基于 `wang4386/CDT-Monitor` 演进扩展 CMS + CDT 双口径校验、ECS 实例向导创建与托管 EIP 更换、Passkey 登录、费用明细六位精度对齐、日志交互动效与一键晶砂隐私打码设计 |
+| [`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management)（`main`） | [`@BeacherZ`](https://github.com/BeacherZ)、[`@PyGuy2`](https://github.com/PyGuy2) | MIT | 4 步向导无损更换 EIP（含共享带宽包入组与旧 IP 保留回退）、联合换班（`0–24h` 时刻表 / `1–31` 日轮值 / 空档停机 / 启动故障顺延）、整点流量均衡、单机保活运行窗口、显式多域名 DNS 绑定、`vnStat` 分钟级探针校准与独立 Bark 推送方案 |
 
 ### 2. 内置与引用的第三方开源库署名
 

@@ -75,17 +75,21 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 		return nil
 	}
 
-	client := w.Cloud
-	if w.CloudFactory != nil {
-		client = w.CloudFactory(*group)
-	}
-	if client == nil {
-		return fmt.Errorf("云客户端未配置")
-	}
-
 	region := tpl.RegionID
 	if region == "" {
 		region = group.RegionID
+	}
+
+	client := w.Cloud
+	if w.CloudFactory != nil {
+		targetGroup := *group
+		if region != "" {
+			targetGroup.RegionID = region
+		}
+		client = w.CloudFactory(targetGroup)
+	}
+	if client == nil {
+		return fmt.Errorf("云客户端未配置")
 	}
 
 	if tpl.PublicIPMode != "eip" && tpl.Bandwidth > 100 {

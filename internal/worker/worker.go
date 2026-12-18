@@ -1108,7 +1108,11 @@ func (w *Worker) createECS(ctx context.Context, job *store.Job) (err error) {
 	}
 	client := w.Cloud
 	if w.CloudFactory != nil {
-		client = w.CloudFactory(*group)
+		targetGroup := *group
+		if task.RegionID != "" {
+			targetGroup.RegionID = task.RegionID
+		}
+		client = w.CloudFactory(targetGroup)
 	}
 	if client == nil {
 		return fmt.Errorf("cloud client is not configured")

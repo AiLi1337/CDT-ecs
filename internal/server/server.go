@@ -2157,7 +2157,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, data map[string
 	}
 	previewClient := s.Cloud
 	if s.CloudFactory != nil {
-		previewClient = s.CloudFactory(app.Account{AccessKeyID: group.AccessKeyID, AccessKeySecret: group.AccessKeySecret, RegionID: group.RegionID, SiteType: group.SiteType})
+		previewClient = s.CloudFactory(app.Account{AccessKeyID: group.AccessKeyID, AccessKeySecret: group.AccessKeySecret, RegionID: regionID, SiteType: group.SiteType})
 	}
 	if previewClient != nil {
 		preflight, ok := previewClient.(cloud.PreflightClient)
