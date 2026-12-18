@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -51,8 +52,25 @@ type Server struct {
 	rateMu         sync.Mutex
 	rateBuckets    map[string][]int64
 	rateOps        uint64
+	assetMu        sync.RWMutex
+	assetCache     map[string]cachedAsset
 	previews       map[string]map[string]any
 	trustedProxies []*net.IPNet
+}
+
+type cachedAsset struct {
+	gz          []byte
+	etag        string
+	contentType string
+	modNano     int64
+	size        int64
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gw, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return gw
+	},
 }
 
 func New(st *store.Store, dataDir, templatePath, setupToken string, client cloud.Client) *Server {
@@ -249,7 +267,9 @@ func (w *gzipResponseWriter) WriteHeader(status int) {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Add("Vary", "Accept-Encoding")
 			w.Header().Del("Content-Length")
-			w.writer = gzip.NewWriter(w.ResponseWriter)
+			gw := gzipWriterPool.Get().(*gzip.Writer)
+			gw.Reset(w.ResponseWriter)
+			w.writer = gw
 		}
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -267,7 +287,11 @@ func (w *gzipResponseWriter) Write(data []byte) (int, error) {
 
 func (w *gzipResponseWriter) Close() error {
 	if w.writer != nil {
-		return w.writer.Close()
+		err := w.writer.Close()
+		w.writer.Reset(io.Discard)
+		gzipWriterPool.Put(w.writer)
+		w.writer = nil
+		return err
 	}
 	return nil
 }
@@ -276,6 +300,7 @@ func shouldGzip(contentType string) bool {
 	contentType = strings.ToLower(contentType)
 	return strings.HasPrefix(contentType, "text/") ||
 		strings.HasPrefix(contentType, "application/javascript") ||
+		strings.HasPrefix(contentType, "application/x-javascript") ||
 		strings.HasPrefix(contentType, "application/json") ||
 		strings.HasPrefix(contentType, "application/xml") ||
 		strings.HasPrefix(contentType, "image/svg+xml")
@@ -423,35 +448,146 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
+	ctype := mime.TypeByExtension(filepath.Ext(rel))
+	if r.Header.Get("Range") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && shouldGzip(ctype) && info.Size() > 0 && info.Size() <= 1536*1024 {
+		cacheKey := "st:" + staticDir + "/" + rel
+		modNano, sz := info.ModTime().UnixNano(), info.Size()
+		s.assetMu.RLock()
+		entry, ok := s.assetCache[cacheKey]
+		s.assetMu.RUnlock()
+		if !ok || entry.modNano != modNano || entry.size != sz {
+			if raw, readErr := io.ReadAll(f); readErr == nil {
+				if gz, gzErr := compressGzipBytes(raw); gzErr == nil {
+					sum := sha256.Sum256(raw)
+					entry = cachedAsset{
+						gz:          gz,
+						etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
+						contentType: ctype,
+						modNano:     modNano,
+						size:        sz,
+					}
+					s.putCachedAsset(cacheKey, entry)
+					ok = true
+				}
+			}
+		}
+		if ok {
+			w.Header().Set("Content-Type", entry.contentType)
+			w.Header().Set("ETag", entry.etag)
+			w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
+			if etagMatches(r.Header.Get("If-None-Match"), entry.etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Add("Vary", "Accept-Encoding")
+			w.Header().Set("Content-Length", strconv.Itoa(len(entry.gz)))
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_, _ = w.Write(entry.gz)
+			return
+		}
+		_, _ = f.Seek(0, io.SeekStart)
+	}
 	http.ServeContent(w, r, filepath.Base(rel), info.ModTime(), f)
 }
 
-func (s *Server) serveTemplate(w http.ResponseWriter, r *http.Request) {
-	data, err := os.ReadFile(s.Template)
+func compressGzipBytes(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(&buf)
+	_, err := gw.Write(raw)
+	closeErr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipWriterPool.Put(gw)
 	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), closeErr
+}
+
+func (s *Server) putCachedAsset(key string, entry cachedAsset) {
+	s.assetMu.Lock()
+	if s.assetCache == nil || len(s.assetCache) >= 96 {
+		s.assetCache = make(map[string]cachedAsset, 32)
+	}
+	s.assetCache[key] = entry
+	s.assetMu.Unlock()
+}
+
+func etagMatches(header, etag string) bool {
+	if header == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "W/"))
+		if part == "*" || part == etag {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) serveTemplate(w http.ResponseWriter, r *http.Request) {
+	info, err := os.Stat(s.Template)
+	if err != nil || info.IsDir() {
 		s.error(w, 500, "模板读取失败")
 		return
 	}
 	assetVersion := strings.TrimSpace(app.Commit)
 	if assetVersion == "" || assetVersion == "dev" {
-		if info, statErr := os.Stat(s.Template); statErr == nil {
-			assetVersion = fmt.Sprintf("%s-%d", fallback(app.Version, "dev"), info.ModTime().Unix())
-		}
+		assetVersion = fmt.Sprintf("%s-%d", fallback(app.Version, "dev"), info.ModTime().Unix())
 	}
 	if assetVersion == "" {
 		assetVersion = "dev"
 	}
-	data = []byte(strings.ReplaceAll(string(data), "__ASSET_VERSION__", assetVersion))
-	sum := sha256.Sum256(data)
-	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	wantGzip := r != nil && r.Header.Get("Range") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+	cacheKey := "tpl:" + s.Template + ":" + assetVersion
+	modNano, sz := info.ModTime().UnixNano(), info.Size()
+	s.assetMu.RLock()
+	entry, ok := s.assetCache[cacheKey]
+	s.assetMu.RUnlock()
+	var rawData []byte
+	if !ok || entry.modNano != modNano || entry.size != sz || !wantGzip {
+		raw, readErr := os.ReadFile(s.Template)
+		if readErr != nil {
+			s.error(w, 500, "模板读取失败")
+			return
+		}
+		rawData = bytes.ReplaceAll(raw, []byte("__ASSET_VERSION__"), []byte(assetVersion))
+		if !ok || entry.modNano != modNano || entry.size != sz {
+			sum := sha256.Sum256(rawData)
+			etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+			if gz, gzErr := compressGzipBytes(rawData); gzErr == nil {
+				entry = cachedAsset{gz: gz, etag: etag, contentType: "text/html; charset=utf-8", modNano: modNano, size: sz}
+				s.putCachedAsset(cacheKey, entry)
+				ok = true
+			} else {
+				entry = cachedAsset{etag: etag, contentType: "text/html; charset=utf-8", modNano: modNano, size: sz}
+			}
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("ETag", etag)
-	if r != nil && r.Header.Get("If-None-Match") == etag {
+	w.Header().Set("ETag", entry.etag)
+	if r != nil && etagMatches(r.Header.Get("If-None-Match"), entry.etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	_, _ = w.Write(data)
+	if wantGzip && ok && len(entry.gz) > 0 {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Length", strconv.Itoa(len(entry.gz)))
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write(entry.gz)
+		return
+	}
+	_, _ = w.Write(rawData)
 }
 func (s *Server) checkInit(w http.ResponseWriter) {
 	passkeyCount := s.Store.PasskeyCount()

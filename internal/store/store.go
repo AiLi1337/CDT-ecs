@@ -65,7 +65,7 @@ func Open(dataDir string) (*Store, error) {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
 	dbPath := filepath.Join(dataDir, "data.sqlite")
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-2000)&_pragma=journal_size_limit(524288)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -663,7 +663,13 @@ func (s *Store) Settings() map[string]string {
 
 func (s *Store) AddLog(kind, message string) {
 	message = app.RedactLogMessage(message)
-	_, _ = s.DB.Exec(`INSERT INTO logs(type,message,created_at) VALUES(?,?,?)`, kind, message, time.Now().Unix())
+	now := time.Now().Unix()
+	res, err := s.DB.Exec(`INSERT INTO logs(type,message,created_at) VALUES(?,?,?)`, kind, message, now)
+	if err == nil && kind == "heartbeat" {
+		if id, idErr := res.LastInsertId(); idErr == nil && id%60 == 0 {
+			_, _ = s.DB.Exec(`DELETE FROM logs WHERE type='heartbeat' AND id <= COALESCE((SELECT id FROM logs WHERE type='heartbeat' ORDER BY id DESC LIMIT 1 OFFSET 360), 0)`)
+		}
+	}
 }
 
 func (s *Store) Logs(tab string, limit int) []map[string]any {
@@ -707,10 +713,11 @@ func (s *Store) ClearLogs(tab string) error {
 // PruneMaintenance removes high-frequency history without rewriting primary
 // keys. Reordering SQLite ids is unsafe when other tables reference them.
 func (s *Store) PruneMaintenance(now time.Time) error {
-	_, err := s.DB.Exec(`DELETE FROM logs WHERE (type='heartbeat' AND created_at<?) OR (type<>'heartbeat' AND created_at<?)`, now.Add(-3*24*time.Hour).Unix(), now.Add(-30*24*time.Hour).Unix())
+	_, err := s.DB.Exec(`DELETE FROM logs WHERE (type='heartbeat' AND created_at<?) OR (type<>'heartbeat' AND created_at<?)`, now.Add(-24*time.Hour).Unix(), now.Add(-30*24*time.Hour).Unix())
 	if err != nil {
 		return err
 	}
+	_, _ = s.DB.Exec(`DELETE FROM logs WHERE type='heartbeat' AND id <= COALESCE((SELECT id FROM logs WHERE type='heartbeat' ORDER BY id DESC LIMIT 1 OFFSET 360), 0)`)
 	_, err = s.DB.Exec(`DELETE FROM traffic_hourly WHERE recorded_at<?`, now.Add(-24*time.Hour).Unix())
 	if err != nil {
 		return err
@@ -758,13 +765,20 @@ func (s *Store) PruneMaintenance(now time.Time) error {
 		return err
 	}
 	_, _ = s.DB.Exec(`DELETE FROM eip_replacements WHERE state IN ('completed','rolled_back','failed') AND updated_at<?`, now.Add(-30*24*time.Hour).Unix())
-	_, err = s.DB.Exec(`DELETE FROM ecs_create_tasks WHERE status IN ('success','failed') AND updated_at<?`, now.Add(-30*24*time.Hour).Unix())
-	return err
+	if _, err = s.DB.Exec(`DELETE FROM ecs_create_tasks WHERE status IN ('success','failed') AND updated_at<?`, now.Add(-30*24*time.Hour).Unix()); err != nil {
+		return err
+	}
+	_, _ = s.DB.Exec(`PRAGMA optimize`)
+	_, _ = s.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
 }
 
 func (s *Store) Vacuum() error {
-	_, err := s.DB.Exec(`VACUUM`)
-	return err
+	if _, err := s.DB.Exec(`VACUUM`); err != nil {
+		return err
+	}
+	_, _ = s.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
 }
 
 func (s *Store) RecentLoginFailures(ip string, window time.Duration) int {

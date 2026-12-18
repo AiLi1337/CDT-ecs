@@ -23,7 +23,7 @@ services:
       ECS_TRUSTED_PROXIES: ${ECS_TRUSTED_PROXIES:-}
       ECS_MONITOR_INTERVAL: ${ECS_MONITOR_INTERVAL:-60}
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
 
 volumes:
   controller_data:

@@ -615,8 +615,11 @@
       const softBreakerCount = computed(() => instances.value.filter((i) => i.softBreakerState).length);
 
       const accountTotal=computed(()=>window.ECSDashboard.monthlySpend(config.value.Accounts,instances.value));
+      const savedBillingEnabled=computed(()=>{
+        try { return !!JSON.parse(configBaseline.value).enable_billing; } catch (_) { return false; }
+      });
       const billingSummary = computed(() => ({
-        enabled:!!JSON.parse(configBaseline.value).enable_billing,
+        enabled:savedBillingEnabled.value,
         ...(activeTab.value==='dashboard'&&selectedPool.value ? window.ECSDashboard.monthlySpend(config.value.Accounts,instances.value,selectedPool.value.members) : accountTotal.value)
       }));
       const costLabel=window.ECSDashboard.costLabel;
@@ -2710,8 +2713,9 @@
       };
 
       const handleVisibility = () => {
-        if (!document.hidden && loggedIn.value) {
-          reloadView(false);
+        if (!document.hidden) {
+          nowTick.value = Math.floor(Date.now() / 1000);
+          if (loggedIn.value) reloadView(false);
         }
       };
 
@@ -2755,7 +2759,7 @@
 
       let clockTickTimer = null;
       onMounted(async () => {
-        clockTickTimer = setInterval(() => { nowTick.value = Math.floor(Date.now() / 1000); }, 15000);
+        clockTickTimer = setInterval(() => { if (!document.hidden) nowTick.value = Math.floor(Date.now() / 1000); }, 15000);
         reducedMedia.addEventListener?.("change",reducedChanged);
         applyTheme();
         ThemeEngine?.bindInteractiveFX?.();
@@ -2798,6 +2802,7 @@
 
       onBeforeUnmount(() => {
         clearInterval(clockTickTimer);
+        if (usedRaf) { cancelAnimationFrame(usedRaf); usedRaf = 0; }
         stopEipPoll();
         reducedMedia.removeEventListener?.("change",reducedChanged);
         stopPolling();

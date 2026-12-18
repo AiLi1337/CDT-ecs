@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1091,4 +1092,138 @@ func postJSON(t *testing.T, client *http.Client, endpoint string, value map[stri
 		t.Fatal(err)
 	}
 	return resp
+}
+
+func TestPrecompressedAssetCacheInvalidationAndHeartbeatCap(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Verify heartbeat logs stay bounded while action logs remain untouched.
+	st.AddLog("info", "keep-important-action")
+	for i := 0; i < 480; i++ {
+		st.AddLog("heartbeat", fmt.Sprintf("hb-%d", i))
+	}
+	var hbCount, actionCount int
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM logs WHERE type='heartbeat'`).Scan(&hbCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM logs WHERE type='info'`).Scan(&actionCount); err != nil {
+		t.Fatal(err)
+	}
+	if hbCount > 420 || hbCount < 300 {
+		t.Fatalf("expected bounded heartbeat count in [300,420], got %d", hbCount)
+	}
+	if actionCount != 1 {
+		t.Fatalf("expected action log preserved, got %d", actionCount)
+	}
+
+	root := t.TempDir()
+	tplPath := filepath.Join(root, "template.html")
+	staticDir := filepath.Join(root, "static")
+	if err := os.MkdirAll(staticDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tplPath, []byte("<html>v1 __ASSET_VERSION__</html>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jsPath := filepath.Join(staticDir, "bundle.js")
+	if err := os.WriteFile(jsPath, []byte("window.TEST_VER = 1;"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(st, t.TempDir(), tplPath, "setup-token", nil)
+	handler := srv.Handler()
+
+	// Concurrent gzip requests hit the pre-compressed cache race-free + 304 ETag works.
+	var wg sync.WaitGroup
+	var firstETag string
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/static/bundle.js", nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" {
+				t.Errorf("worker %d: unexpected status=%d enc=%q", idx, rec.Code, rec.Header().Get("Content-Encoding"))
+				return
+			}
+			gr, gzErr := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+			if gzErr != nil {
+				t.Errorf("worker %d gzip open: %v", idx, gzErr)
+				return
+			}
+			plain, _ := io.ReadAll(gr)
+			_ = gr.Close()
+			if string(plain) != "window.TEST_VER = 1;" {
+				t.Errorf("worker %d body=%q", idx, string(plain))
+			}
+			if idx == 0 {
+				firstETag = rec.Header().Get("ETag")
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if firstETag == "" {
+		t.Fatal("expected ETag header on precompressed static asset")
+	}
+	condReq := httptest.NewRequest(http.MethodGet, "/static/bundle.js", nil)
+	condReq.Header.Set("Accept-Encoding", "gzip")
+	condReq.Header.Set("If-None-Match", firstETag)
+	condRec := httptest.NewRecorder()
+	handler.ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", condRec.Code)
+	}
+
+	// Mutating the file on disk invalidates cache automatically.
+	if err := os.WriteFile(jsPath, []byte("window.TEST_VER = 222;"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req2 := httptest.NewRequest(http.MethodGet, "/static/bundle.js", nil)
+	req2.Header.Set("Accept-Encoding", "gzip")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	gr2, err := gzip.NewReader(bytes.NewReader(rec2.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain2, _ := io.ReadAll(gr2)
+	_ = gr2.Close()
+	if string(plain2) != "window.TEST_VER = 222;" {
+		t.Fatalf("expected invalidated body, got %q", string(plain2))
+	}
+}
+
+func BenchmarkPrecompressedStaticGzip(b *testing.B) {
+	st, err := store.Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+	root := b.TempDir()
+	tplPath := filepath.Join(root, "template.html")
+	staticDir := filepath.Join(root, "static")
+	_ = os.MkdirAll(staticDir, 0700)
+	_ = os.WriteFile(tplPath, []byte("<html></html>"), 0600)
+	payload := bytes.Repeat([]byte("function demo(){return 42;}\n"), 4096)
+	_ = os.WriteFile(filepath.Join(staticDir, "big.js"), payload, 0600)
+	srv := New(st, b.TempDir(), tplPath, "tok", nil)
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/static/big.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+	}
 }

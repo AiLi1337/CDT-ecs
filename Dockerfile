@@ -13,35 +13,36 @@ ARG ECS_BUILD_DATE=unknown
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath \
     -ldflags="-s -w -X github.com/clawpai/CDT-ecs/internal/app.Version=${ECS_VERSION} -X github.com/clawpai/CDT-ecs/internal/app.Commit=${ECS_COMMIT} -X github.com/clawpai/CDT-ecs/internal/app.BuildDate=${ECS_BUILD_DATE}" \
-    -o /out/ecs-controller ./cmd/ecs-controller
+    -o /out/app/ecs-controller ./cmd/ecs-controller \
+    && cp template.html /out/app/template.html \
+    && cp -R static /out/app/static \
+    && cp docker/entrypoint-go.sh /out/entrypoint-go.sh \
+    && chmod 0755 /out/app/ecs-controller /out/entrypoint-go.sh \
+    && chmod 0644 /out/app/template.html \
+    && find /out/app/static -type d -exec chmod 0755 {} + \
+    && find /out/app/static -type f -exec chmod 0644 {} +
 
 FROM alpine:3.22
 
-RUN apk add --no-cache ca-certificates tzdata wget su-exec \
+RUN apk add --no-cache ca-certificates tzdata su-exec \
     && addgroup -S -g 10001 ecs-controller \
     && adduser -S -D -H -u 10001 -G ecs-controller ecs-controller \
-    && mkdir -p /var/lib/ecs-controller /app/static \
+    && mkdir -p /var/lib/ecs-controller /app \
     && chown ecs-controller:ecs-controller /var/lib/ecs-controller \
     && chmod 0700 /var/lib/ecs-controller \
-    && chown -R root:root /app \
-    && chmod 0755 /app /app/static
+    && chown root:root /app \
+    && chmod 0755 /app
 
 WORKDIR /app
-COPY --from=builder --chown=root:root /out/ecs-controller /app/ecs-controller
-COPY --chown=root:root template.html /app/template.html
-COPY --chown=root:root static /app/static
-RUN chmod 0755 /app/ecs-controller \
-    && chmod 0644 /app/template.html \
-    && find /app/static -type d -exec chmod 0755 {} + \
-    && find /app/static -type f -exec chmod 0644 {} +
+COPY --from=builder --chown=root:root /out/app/ /app/
+COPY --from=builder --chown=root:root /out/entrypoint-go.sh /entrypoint-go.sh
 
 ENV TZ=Asia/Shanghai \
+    GOMEMLIMIT=44MiB \
+    GOGC=75 \
     ECS_APP_DIR=/app \
     ECS_DATA_DIR=/var/lib/ecs-controller \
     ECS_HTTP_ADDR=:8080
-
-COPY --chown=root:root docker/entrypoint-go.sh /entrypoint-go.sh
-RUN chmod 0755 /entrypoint-go.sh
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD wget -q -O - http://127.0.0.1:8080/healthz || exit 1

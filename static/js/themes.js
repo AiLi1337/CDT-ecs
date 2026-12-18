@@ -419,7 +419,8 @@
     if (doc.body) doc.body.prepend(canvas);
     const ctx = canvas.getContext && canvas.getContext('2d');
     let cw = 0, ch = 0, dpr = 1, loopId = 0, px = -999, py = -999;
-    const N = 30;
+    let lastDraw = 0, lastPtrAt = 0;
+    const N = 28;
     const pts = Array.from({ length: N }, (_, i) => ({
       x: ((i * 97) % 100) / 100,
       y: ((i * 53) % 100) / 100,
@@ -434,18 +435,21 @@
       if (!ctx) return;
       cw = root.innerWidth || 1280;
       ch = root.innerHeight || 800;
-      dpr = Math.min(root.devicePixelRatio || 1, 1.75);
+      dpr = Math.min(root.devicePixelRatio || 1, 1.5);
       canvas.width = Math.round(cw * dpr);
       canvas.height = Math.round(ch * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lastDraw = 0;
     };
     resize();
     root.addEventListener('resize', resize, { passive: true });
 
     root.addEventListener('pointermove', (ev) => {
       px = ev.clientX; py = ev.clientY;
+      lastPtrAt = ev.timeStamp || Date.now();
       if (!motionAllowed()) return;
       const st = html.getAttribute('data-style') || 'classic';
+      if (st === 'minimal') ensureLoop();
       if (!SPOTLIGHT_STYLES.has(st)) { if (tiltEl) clearTilt(); return; }
       lastEv = ev;
       if (spotRaf) return;
@@ -496,6 +500,7 @@
           c: palette[i % palette.length], shape: i % 3, st
         });
       }
+      lastDraw = 0;
       ensureLoop();
     }, { passive: true });
 
@@ -506,6 +511,17 @@
         return;
       }
       const st = html.getAttribute('data-style') || 'classic';
+      const ambient = st === 'tech' || st === 'aurora' || st === 'cyber' || st === 'inkgold' || st === 'apple';
+      const activeInteractive = bursts.length > 0 || (now - lastPtrAt < 320 && (st === 'tech' || st === 'minimal'));
+      /* Adaptive frame pacing: 60fps during bursts/pointer tracking, ~26fps (38ms) during passive ambient drift */
+      const minGap = activeInteractive ? 14 : 38;
+      if (lastDraw && now - lastDraw < minGap && (ambient || bursts.length > 0)) {
+        loopId = root.requestAnimationFrame(drawFrame);
+        return;
+      }
+      const dt = lastDraw ? Math.min(2.6, Math.max(0.5, (now - lastDraw) / 16.67)) : 1;
+      lastDraw = now;
+
       const dark = html.getAttribute('data-theme') === 'dark';
       ctx.clearRect(0, 0, cw, ch);
       const t = now * 0.001;
@@ -527,11 +543,11 @@
           ctx.fillStyle = rg;
           ctx.beginPath(); ctx.arc(rx, ry, rr, 0, Math.PI * 2); ctx.fill();
         }
-        for (let i = 0; i < 24; i++) {
+        for (let i = 0; i < 22; i++) {
           const p = pts[i];
-          p.x = (p.x + p.vx + 1) % 1; p.y = (p.y + p.vy + 1) % 1;
+          p.x = (p.x + p.vx * dt + 1) % 1; p.y = (p.y + p.vy * dt + 1) % 1;
           const x1 = p.x * cw, y1 = p.y * ch;
-          for (let j = i + 1; j < 24; j++) {
+          for (let j = i + 1; j < 22; j++) {
             const q = pts[j], dx = x1 - q.x * cw, dy = y1 - q.y * ch, d2 = dx * dx + dy * dy;
             if (d2 < 15600) {
               ctx.strokeStyle = `rgba(${col},${(1 - d2 / 15600) * (dark ? 0.14 : 0.09)})`;
@@ -557,16 +573,16 @@
         bands.forEach((b, bi) => {
           ctx.beginPath();
           ctx.moveTo(0, 0);
-          for (let x = 0; x <= cw; x += 48) {
+          for (let x = 0; x <= cw; x += 52) {
             const yy = ch * b.y + Math.sin(x * 0.0032 + t * b.f + bi) * b.a + Math.cos(x * 0.0017 - t * 0.4) * 16;
             ctx.lineTo(x, yy);
           }
           ctx.lineTo(cw, 0); ctx.closePath();
           ctx.fillStyle = b.c; ctx.fill();
         });
-        for (let i = 0; i < 22; i++) {
+        for (let i = 0; i < 20; i++) {
           const p = pts[i];
-          p.y = (p.y - 0.00028 + 1) % 1;
+          p.y = (p.y - 0.00028 * dt + 1) % 1;
           const x = (p.x + Math.sin(t * 0.6 + p.p) * 0.012) * cw, y = p.y * ch;
           const al = (0.2 + 0.25 * Math.sin(t * 1.8 + p.p)) * (dark ? 1 : 0.65);
           ctx.fillStyle = i % 2 ? `rgba(236,72,153,${al})` : `rgba(167,139,250,${al})`;
@@ -574,24 +590,27 @@
         }
         ctx.restore();
       } else if (st === 'cyber') {
+        /* Zero-allocation two-tier neon rain (avoids 26 CanvasGradient allocs per frame) */
         ctx.save();
-        for (let i = 0; i < 26; i++) {
+        ctx.lineWidth = 1.35;
+        const tailAlpha = dark ? 0.14 : 0.09;
+        const headAlpha = dark ? 0.38 : 0.24;
+        for (let i = 0; i < 24; i++) {
           const p = pts[i];
-          p.y = (p.y + 0.0022 + (i % 4) * 0.0007) % 1;
+          p.y = (p.y + (0.0022 + (i % 4) * 0.0007) * dt) % 1;
           const x = p.x * cw, y = p.y * ch, len = 14 + (i % 4) * 9;
           const rgb = i % 3 === 0 ? '0,240,255' : i % 3 === 1 ? '255,0,85' : '252,238,10';
-          const g = ctx.createLinearGradient(x, y - len, x, y);
-          g.addColorStop(0, `rgba(${rgb},0)`);
-          g.addColorStop(1, `rgba(${rgb},${dark ? 0.34 : 0.2})`);
-          ctx.strokeStyle = g; ctx.lineWidth = 1.4;
-          ctx.beginPath(); ctx.moveTo(x, y - len); ctx.lineTo(x, y); ctx.stroke();
+          ctx.strokeStyle = `rgba(${rgb},${tailAlpha})`;
+          ctx.beginPath(); ctx.moveTo(x, y - len); ctx.lineTo(x, y - len * 0.35); ctx.stroke();
+          ctx.strokeStyle = `rgba(${rgb},${headAlpha})`;
+          ctx.beginPath(); ctx.moveTo(x, y - len * 0.35); ctx.lineTo(x, y); ctx.stroke();
         }
         ctx.restore();
       } else if (st === 'inkgold') {
         ctx.save();
-        for (let i = 0; i < 24; i++) {
+        for (let i = 0; i < 22; i++) {
           const p = pts[i];
-          p.y = (p.y - 0.00024 + 1) % 1;
+          p.y = (p.y - 0.00024 * dt + 1) % 1;
           const x = (p.x + Math.sin(t * 0.5 + p.p) * 0.008) * cw, y = p.y * ch;
           const tw = (0.14 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.5 + p.p))) * (dark ? 1.15 : 0.75);
           ctx.fillStyle = `rgba(212,175,55,${tw})`;
@@ -614,27 +633,16 @@
         ctx.restore();
       } else if (st === 'minimal' && px > 0 && py > 0) {
         ctx.save();
-        const sig = dark ? '#ff5630' : '#d9381e';
-        ctx.fillStyle = sig;
+        ctx.fillStyle = dark ? '#ff5630' : '#d9381e';
         ctx.fillRect(px - 4, 0, 8, 2);
         ctx.fillRect(0, py - 4, 2, 8);
-        ctx.restore();
-      } else if (st === 'classic') {
-        ctx.save();
-        for (let i = 0; i < 14; i++) {
-          const p = pts[i];
-          p.y = (p.y - 0.00018 + 1) % 1;
-          const x = (p.x + Math.sin(t * 0.4 + p.p) * 0.01) * cw, y = p.y * ch;
-          ctx.fillStyle = dark ? 'rgba(255,192,146,0.12)' : 'rgba(255,179,107,0.18)';
-          ctx.beginPath(); ctx.arc(x, y, p.s * 0.9, 0, Math.PI * 2); ctx.fill();
-        }
         ctx.restore();
       }
 
       /* Interactive click bursts (Bauhaus pop, Cyber shards, Aurora/Tech/Gold sparks) */
       for (let i = bursts.length - 1; i >= 0; i--) {
         const b = bursts[i];
-        b.x += b.vx; b.y += b.vy; b.vx *= 0.94; b.vy *= 0.94; b.life -= b.dec;
+        b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= Math.pow(0.94, dt); b.vy *= Math.pow(0.94, dt); b.life -= b.dec * dt;
         if (b.life <= 0) { bursts.splice(i, 1); continue; }
         ctx.save();
         ctx.globalAlpha = Math.max(0, b.life);
@@ -647,24 +655,21 @@
         ctx.restore();
       }
 
-      const needsContinuous = st === 'tech' || st === 'aurora' || st === 'cyber' || st === 'inkgold' || st === 'apple' || st === 'classic' || bursts.length > 0;
-      if (needsContinuous) loopId = root.requestAnimationFrame(drawFrame);
+      if (ambient || bursts.length > 0) loopId = root.requestAnimationFrame(drawFrame);
     };
 
     const ensureLoop = () => {
       if (!loopId && ctx && !doc.hidden && motionAllowed()) {
+        lastDraw = 0;
         loopId = root.requestAnimationFrame(drawFrame);
       }
     };
-    root.addEventListener('pointermove', () => {
-      if ((html.getAttribute('data-style') || 'classic') === 'minimal') ensureLoop();
-    }, { passive: true });
     doc.addEventListener('visibilitychange', () => {
       if (doc.hidden && loopId) { root.cancelAnimationFrame(loopId); loopId = 0; }
       else ensureLoop();
     });
     if (typeof MutationObserver !== 'undefined') {
-      const mo = new MutationObserver(() => ensureLoop());
+      const mo = new MutationObserver(() => { lastDraw = 0; ensureLoop(); });
       mo.observe(html, { attributes: true, attributeFilter: ['data-style', 'data-theme'] });
       const appEl = doc.getElementById('app');
       if (appEl) mo.observe(appEl, { attributes: true, attributeFilter: ['class'] });

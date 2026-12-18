@@ -206,27 +206,31 @@ func (w *Worker) finishCycle(ctx context.Context, now time.Time, interval time.D
 			bad++
 		}
 	}
-	w.Store.SetLastRun()
-	_ = w.Store.SetSetting("cycle_interval", fmt.Sprint(int64(interval.Seconds())))
-	_ = w.Store.SetSetting("cycle_bad", fmt.Sprint(bad))
+	nowUnix := time.Now().Unix()
+	updates := map[string]string{
+		"last_monitor_run": fmt.Sprint(nowUnix),
+		"cycle_interval":   fmt.Sprint(int64(interval.Seconds())),
+		"cycle_bad":        fmt.Sprint(bad),
+	}
 	w.Store.AddLog("heartbeat", fmt.Sprintf("监控已完成，共 %d 台，异常 %d 台", len(all), bad))
 	if bad == 0 && w.Store.GetSetting("cycle_alert", "0") == "1" {
 		w.signal(ctx, "监控恢复", "运行中的实例已恢复采集")
-		_ = w.Store.SetSetting("cycle_alert", "0")
+		updates["cycle_alert"] = "0"
 	}
 	if bad > 0 && w.Store.GetSetting("monitor_alerts", "0") == "1" {
 		count := int(numberValue(w.Store.GetSetting("cycle_fails", "0"))) + 1
 		if count >= 3 && w.Store.GetSetting("cycle_alert", "0") != "1" {
 			w.signal(ctx, "监控异常", fmt.Sprintf("连续采集异常，当前 %d 台需要检查", bad))
-			_ = w.Store.SetSetting("cycle_alert", "1")
+			updates["cycle_alert"] = "1"
 		}
-		_ = w.Store.SetSetting("cycle_fails", fmt.Sprint(count))
+		updates["cycle_fails"] = fmt.Sprint(count)
 	} else {
-		_ = w.Store.SetSetting("cycle_fails", "0")
+		updates["cycle_fails"] = "0"
 	}
 	if bad == 0 {
-		_ = w.Store.SetSetting("cycle_good", fmt.Sprint(time.Now().Unix()))
+		updates["cycle_good"] = fmt.Sprint(nowUnix)
 	}
+	_ = w.Store.SetSettings(updates)
 }
 
 // Evidence belongs to one billing pool, month, threshold and source.

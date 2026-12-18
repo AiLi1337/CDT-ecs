@@ -67,7 +67,7 @@ func (w *Worker) fetchRate(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := app.NewSafeHTTPClient(8*time.Second, false).Do(req)
 	if err != nil {
 		return err
 	}

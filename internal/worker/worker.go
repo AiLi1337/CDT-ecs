@@ -103,39 +103,46 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 			if err := w.Store.ResetMonthlyTraffic(); err != nil {
 				w.Store.AddLog("warning", "月度流量状态重置失败: "+err.Error())
 			}
+			cfgMap := w.Store.Settings()
+			cfgVal := func(k, def string) string {
+				if v, ok := cfgMap[k]; ok && v != "" {
+					return v
+				}
+				return def
+			}
 			maintenanceDay := app.BillingNow(now).Format("2006-01-02")
-			if w.Store.GetSetting("maintenance_day", "") != maintenanceDay {
+			if cfgVal("maintenance_day", "") != maintenanceDay {
 				if err := w.Store.PruneMaintenance(now); err != nil {
 					w.Store.AddLog("warning", "数据库历史清理失败: "+err.Error())
 				}
 				_ = w.Store.SetSetting("maintenance_day", maintenanceDay)
 			}
-			if app.BillingNow(now).Hour() == 4 && w.Store.GetSetting("vacuum_day", "") != maintenanceDay {
+			if app.BillingNow(now).Hour() == 4 && cfgVal("vacuum_day", "") != maintenanceDay {
 				if err := w.Store.Vacuum(); err != nil {
 					w.Store.AddLog("warning", "数据库 VACUUM 失败: "+err.Error())
 				}
 				_ = w.Store.SetSetting("vacuum_day", maintenanceDay)
 			}
-			if !w.DryRun() {
+			if cfgVal("dry_run", "0") != "1" {
 				w.autoRecoverSoftBreakers(ctx, now)
 			}
 			accounts, err := w.Store.LoadAccounts(false)
 			if err != nil {
 				w.Store.AddLog("error", "读取监控账号失败: "+err.Error())
-				timer.Reset(nextMonitorWait(time.Now(), interval, w.Store.GetSetting("reconcile_offset", "")))
+				timer.Reset(nextMonitorWait(time.Now(), interval, cfgVal("reconcile_offset", "")))
 				continue
 			}
 
-			threshold, _ := strconv.ParseFloat(w.Store.GetSetting("traffic_threshold", "95"), 64)
+			threshold, _ := strconv.ParseFloat(cfgVal("traffic_threshold", "95"), 64)
 			if threshold <= 0 || threshold > 100 {
 				threshold = 95
 			}
-			thresholdAction := w.Store.GetSetting("threshold_action", "stop_and_notify")
-			shutdownMode := w.Store.GetSetting("shutdown_mode", "KeepCharging")
-			keepAlive := w.Store.GetSetting("keep_alive", "0") == "1"
-			monthlyAutoStart := w.Store.GetSetting("monthly_auto_start", "0") == "1"
-			enableBilling := w.Store.GetSetting("enable_billing", "0") == "1"
-			apiInterval, _ := strconv.ParseInt(w.Store.GetSetting("api_interval", "600"), 10, 64)
+			thresholdAction := cfgVal("threshold_action", "stop_and_notify")
+			shutdownMode := cfgVal("shutdown_mode", "KeepCharging")
+			keepAlive := cfgVal("keep_alive", "0") == "1"
+			monthlyAutoStart := cfgVal("monthly_auto_start", "0") == "1"
+			enableBilling := cfgVal("enable_billing", "0") == "1"
+			apiInterval, _ := strconv.ParseInt(cfgVal("api_interval", "600"), 10, 64)
 			if apiInterval < 30 {
 				apiInterval = 600
 			}
