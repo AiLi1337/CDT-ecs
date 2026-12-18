@@ -544,3 +544,50 @@ func TestBackupStepUpSnapshotScrubbingLegacyKDFAndSessionRevocation(t *testing.T
 	}
 }
 
+func TestCSRFOriginAcceptsReverseProxiesAndRejectsCrossSite(t *testing.T) {
+	srv, st := logsTestServer(t)
+	_ = st.CreateSession("sess-proxy", "csrf-proxy", time.Hour)
+
+	send := func(remoteAddr, host, origin, xfh string) int {
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/index.php?action=save_config", strings.NewReader(`{"save_scope":"settings","traffic_threshold":95,"api_interval":600}`))
+		req.RemoteAddr = remoteAddr
+		req.Host = host
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if xfh != "" {
+			req.Header.Set("X-Forwarded-Host", xfh)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", "csrf-proxy")
+		req.AddCookie(&http.Cookie{Name: "ecs_session", Value: "sess-proxy"})
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// 1. HTTPS reverse proxy over Docker bridge (172.18.0.1) without X-Forwarded-Proto
+	if code := send("172.18.0.1:43120", "panel.example.com", "https://panel.example.com", ""); code != http.StatusOK {
+		t.Fatalf("expected Docker bridge HTTPS reverse proxy save to succeed, got %d", code)
+	}
+	// 2. Reverse proxy on non-standard port :8443 where Nginx proxy_set_header Host $host strips port
+	if code := send("172.18.0.1:43121", "panel.example.com", "https://panel.example.com:8443", ""); code != http.StatusOK {
+		t.Fatalf("expected non-standard port reverse proxy save to succeed, got %d", code)
+	}
+	// 3. Local/Docker reverse proxy forwarding X-Forwarded-Host while leaving upstream Host as 127.0.0.1:43211
+	if code := send("172.18.0.1:43122", "127.0.0.1:43211", "https://panel.example.com", "panel.example.com"); code != http.StatusOK {
+		t.Fatalf("expected private proxy X-Forwarded-Host save to succeed, got %d", code)
+	}
+	// 4. Untrusted public IP spoofing X-Forwarded-Host must still be rejected
+	if code := send("198.51.100.88:50000", "203.0.113.10:43211", "https://evil.example.com", "evil.example.com"); code != http.StatusForbidden {
+		t.Fatalf("expected untrusted public X-Forwarded-Host spoof to be rejected with 403, got %d", code)
+	}
+	// 5. Cross-site Origin and null Origin must be rejected
+	for _, badOrigin := range []string{"https://evil.example.com", "null", "chrome-extension://abcdef"} {
+		if code := send("127.0.0.1:43123", "panel.example.com", badOrigin, ""); code != http.StatusForbidden {
+			t.Fatalf("expected cross-site origin %q to be rejected with 403, got %d", badOrigin, code)
+		}
+	}
+}
+
+

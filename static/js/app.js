@@ -4,6 +4,7 @@
   const { createApp, ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } = window.Vue;
   const API = window.ECSApi;
   const Charts = window.ECSCharts;
+  const ThemeEngine = window.ECSThemes;
   const BillingDisplay = window.ECSBillingDisplay;
   const LogView = window.ECSLogView;
   const LogMotion = window.ECSLogMotion;
@@ -120,17 +121,39 @@
   const app = createApp({
     setup() {
       const themeMode = ref(localStorage.getItem('ecs_theme') || 'system');
+      const uiStyle = ref(ThemeEngine ? ThemeEngine.normalizeStyle(localStorage.getItem('ecs_ui_style') || 'classic') : 'classic');
+      const styleMenuOpen = ref(false);
+      const themeList = ThemeEngine ? ThemeEngine.THEMES : [];
+      const currentThemeMeta = computed(() => (ThemeEngine ? ThemeEngine.getThemeMeta(uiStyle.value) : { id: 'classic', name: '经典暖系', short: '经典', swatches: ['#FFF8F1', '#FFB36B', '#AC461E', '#157055'], logo: 'static/img/umaru-avatar.webp' }));
       const systemDark = ref(window.matchMedia?.('(prefers-color-scheme: dark)')?.matches || false);
       const isDark = computed(() => themeMode.value === 'dark' || (themeMode.value === 'system' && systemDark.value));
 
       const applyTheme = () => {
         document.documentElement.setAttribute('data-theme', isDark.value ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-style', uiStyle.value);
       };
+      applyTheme();
       const setTheme = (mode) => {
         themeMode.value = mode;
         localStorage.setItem('ecs_theme', mode);
         applyTheme();
-        nextTick(() => renderDashboardCharts());
+        nextTick(() => {
+          renderDashboardCharts();
+          renderHistoryModalChart();
+          renderDrawerChart();
+        });
+      };
+      const setUiStyle = (style) => {
+        const next = ThemeEngine ? ThemeEngine.normalizeStyle(style) : 'classic';
+        uiStyle.value = next;
+        styleMenuOpen.value = false;
+        localStorage.setItem('ecs_ui_style', next);
+        applyTheme();
+        nextTick(() => {
+          renderDashboardCharts();
+          renderHistoryModalChart();
+          renderDrawerChart();
+        });
       };
       const cycleTheme = () => {
         const order = ['system', 'light', 'dark'];
@@ -174,7 +197,7 @@
       const protectClick=e=>{
         if(!privacy.value)return;
         const el=e.target.closest('button,input,select,textarea');
-        if(!el||el.closest('.mask-switch,.identity,.primary,.mobile-dock,.settings-pill,.theme-control,.safe-export,[data-share-safe]'))return;
+        if(!el||el.closest('.mask-switch,.identity,.primary,.mobile-dock,.settings-pill,.theme-control,.style-switcher-wrap,.theme-studio-card,.safe-export,[data-share-safe]'))return;
         if(el.matches('.ip')||el.closest('.ip')){
           e.preventDefault();e.stopPropagation();return;
         }
@@ -264,8 +287,9 @@
       const localGif=ref(localStorage.getItem('ecs_local_logo_gif')||'');
       const gifSelected=ref(localStorage.getItem('ecs_logo_source')==='gif' && !!localGif.value);
       const displayedLogo=computed(()=>{
-        if(gifSelected.value)return allowMotion.value?localGif.value:logo(logoChoice.value);
-        return !privacy.value && brand.logo_url ? brand.logo_url : logo(logoChoice.value);
+        const fallbackLogo = uiStyle.value === 'classic' ? logo(logoChoice.value) : currentThemeMeta.value.logo;
+        if(gifSelected.value)return allowMotion.value?localGif.value:fallbackLogo;
+        return !privacy.value && brand.logo_url ? brand.logo_url : fallbackLogo;
       });
       const useGif=value=>{
         gifSelected.value=value;
@@ -301,7 +325,10 @@
         localStorage.removeItem('ecs_local_logo_gif');
       };
       watch(logoChoice,id=>localStorage.setItem('ecs_logo_style',id));
-      watch(logoChoice,id=>{document.querySelector('link[rel="icon"]').href=logo(id)},{immediate:true});
+      watch([logoChoice, uiStyle],([id, style])=>{
+        const iconLink = document.querySelector('link[rel="icon"]');
+        if (iconLink) iconLink.href = style === 'classic' ? logo(id) : currentThemeMeta.value.logo;
+      },{immediate:true});
       const shortcutKey = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
       const themeText = computed(()=>({dark:'深色',light:'浅色',system:'跟随系统'})[themeMode.value]);
       const pageTitle=computed(()=>({dashboard:'流量总览',accounts:'账号与费用',rotation:'自动化',logs:'运行日志',settings:'设置',instances:'实例管理',about:'版本信息'})[activeTab.value]);
@@ -406,7 +433,7 @@
       const renderDrawerChart = () => {
         if (!drawerOpen.value || !drawerChartEl.value) return;
         const pts = drawerChartRange.value === '30d' ? drawerHistory.history_30d : drawerHistory.history_24h;
-        Charts.renderTrafficTrend(drawerChartEl.value, pts, drawerChartRange.value, isDark.value);
+        Charts.renderTrafficTrend(drawerChartEl.value, pts, drawerChartRange.value, isDark.value, uiStyle.value);
       };
 
       let drawerSeq=0;
@@ -686,7 +713,7 @@
       const renderDashboardCharts = () => {
         if (activeTab.value !== 'dashboard') return;
         if (trendChartEl.value) {
-          Charts.renderTrafficTrend(trendChartEl.value,trendPoints.value,dashboardChartRange.value,isDark.value);
+          Charts.renderTrafficTrend(trendChartEl.value,trendPoints.value,dashboardChartRange.value,isDark.value,uiStyle.value);
         }
       };
 
@@ -1494,7 +1521,7 @@
       const renderHistoryModalChart = () => {
         if (!historyModal.open || !historyChartEl.value) return;
         const pts = historyModal.range === '30d' ? historyModal.data.history_30d : historyModal.data.history_24h;
-        Charts.renderTrafficTrend(historyChartEl.value, pts, historyModal.range, isDark.value);
+        Charts.renderTrafficTrend(historyChartEl.value, pts, historyModal.range, isDark.value, uiStyle.value);
       };
 
       // --- Local Traffic Probe Modal ---
@@ -2650,6 +2677,7 @@
         if (e.key === 'Escape') {
           menuAccount.value=-1;
           openMenuId.value = null;
+          if (styleMenuOpen.value) { styleMenuOpen.value = false; return; }
           if (paletteOpen.value) { closePalette(); return; }
           if (confirmDialog.open) { resolveConfirm(false); return; }
           if(tasks.open){tasks.open=false;return}
@@ -2664,6 +2692,9 @@
 
       const handleDocumentClick = (e) => {
         if(!e.target.closest?.('.book-actions'))menuAccount.value=-1;
+        if (styleMenuOpen.value && !e.target.closest?.('.style-switcher-wrap')) {
+          styleMenuOpen.value = false;
+        }
         if (openMenuId.value != null && !e.target.closest?.('.menu-anchor')) {
           openMenuId.value = null;
         }
@@ -2674,6 +2705,7 @@
         clockTickTimer = setInterval(() => { nowTick.value = Math.floor(Date.now() / 1000); }, 15000);
         reducedMedia.addEventListener?.("change",reducedChanged);
         applyTheme();
+        ThemeEngine?.bindInteractiveFX?.();
         window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', handleMediaTheme);
         document.addEventListener('visibilitychange', handleVisibility);
         document.addEventListener('keydown', handleGlobalKeydown);
@@ -2735,7 +2767,7 @@
         setHour:(hour,id)=>{const p=rotationModal.form.plan;if(p.hours.length!==24)p.hours=Array(24).fill(0);p.hours[hour]=Number(id)},
         // constants
         REGIONS, OS_OPTIONS, INSTANCE_TYPES, WEEKDAYS, WEBHOOK_PRESETS, currentOrigin,
-        themeMode, isDark, setTheme, cycleTheme, themeText, motion, allowMotion, nav, privacy, togglePrivacy, showBrand, displayedLogo, logoChoice, logos, logo, bandwidth, poolIndex, rowPool, shortcutKey, pageTitle,
+        themeMode, isDark, setTheme, cycleTheme, themeText, uiStyle, setUiStyle, styleMenuOpen, themeList, currentThemeMeta, motion, allowMotion, nav, privacy, togglePrivacy, showBrand, displayedLogo, logoChoice, logos, logo, bandwidth, poolIndex, rowPool, shortcutKey, pageTitle,
         readError,backupStatus,activity,pools,poolKey,summary,multiPool,protectionLabel,poolProtection,gb,issue,regionName,meterState,poolWarning,poolWarnings,
         alertList,visibleInstances,sparkline,lastSample,costLabel,trendPoints,
         privateText,safeLog,accountTotal,protectedName,protectClick,localGif,gifSelected,useGif,selectPortrait,importLogoGif,removeLogoGif,savedThreshold,savedAction,openInstanceLogs,
@@ -2786,6 +2818,9 @@
   });
 
   app.component('sticker',window.ECSSticker);
+  if (window.ECSThemes?.NavIconComponent) {
+    app.component('theme-nav-icon', window.ECSThemes.NavIconComponent);
+  }
   app.component('mosaic',{
     props:{seed:{type:Number,default:0},label:{type:String,default:'内容已打码'}},
     render(){

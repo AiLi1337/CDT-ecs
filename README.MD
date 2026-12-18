@@ -81,6 +81,7 @@
 | **抢占式（Spot）创建与重建** | 向导创建按量/抢占式实例（`NoSpot` / `SpotAsPriceGo` / `SpotWithPriceLimit`），支持保存为重建模板；监测到阿里云回收时自动按模板重建、复用原 EIP 并迁移域名与保活绑定。 |
 | **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限与按天线性外推保护。 |
 | **通知中心、Open API & 备份** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**、**独立 Bark 推送通道**（支持自建服务、分组、铃声、HTTP Basic Auth）与 **企业微信 / 钉钉 / 飞书 / Server酱 Webhook**；内置分级 API Key（含 iOS Scriptable 小组件 `/api/v1/widget/summary`）与 Argon2id 跨机自动重加密备份（`.ecsbkp`）。 |
+| **五套独立多主题视觉工坊** | 内置 **经典暖系 / 极简风（Swiss Minimal）/ 科技风（Orbital HUD）/ 扁平风（Pure Bauhaus）/ 苹果风（Liquid Glass）** 五套完全独立的界面设计语言，各自拥有专属品牌徽标、独立定制矢量图标库、图表配色与动态交互特效，均支持明暗模式，右上角与设置页可实时无刷新切换。 |
 
 ---
 

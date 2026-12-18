@@ -3173,6 +3173,46 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "ecs_session", Value: id, Path: "/", HttpOnly: true, Secure: s.cookieSecure(r), SameSite: http.SameSiteLaxMode, MaxAge: 43200})
 	w.Header().Set("X-CSRF-Token", csrf)
 }
+func (s *Server) isLocalOrTrustedProxy(r *http.Request) bool {
+	if s.isTrustedProxy(r) {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	ip := net.ParseIP(rawRemoteIP(r))
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+}
+
+func (s *Server) csrfOriginAllowed(r *http.Request, origin string) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	originHost := hostWithoutPort(u.Host)
+	if originHost == "" {
+		return false
+	}
+	matchHost := func(candidate string) bool {
+		candidate = strings.TrimSpace(candidate)
+		return candidate != "" && app.ValidHostHeader(candidate) && strings.EqualFold(originHost, hostWithoutPort(candidate))
+	}
+	if r != nil {
+		if matchHost(s.forwardedHost(r)) || matchHost(r.Host) {
+			return true
+		}
+		if s.isLocalOrTrustedProxy(r) && matchHost(firstForwardedValue(r.Header.Get("X-Forwarded-Host"))) {
+			return true
+		}
+	}
+	if cleanPub, pubErr := validatePublicURL(s.Store.GetSetting("public_url", "")); pubErr == nil && cleanPub != "" {
+		if pu, pErr := url.Parse(cleanPub); pErr == nil && pu.Host != "" && strings.EqualFold(originHost, hostWithoutPort(pu.Host)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 	csrf, ok := s.session(r)
 	supplied := r.Header.Get("X-CSRF-Token")
@@ -3181,16 +3221,7 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		host := s.forwardedHost(r)
-		allowed := host != "" && sameOriginHost(origin, s.requestOrigin(r, host))
-		if !allowed {
-			if cleanPub, err := validatePublicURL(s.Store.GetSetting("public_url", "")); err == nil && cleanPub != "" {
-				if pu, pErr := url.Parse(cleanPub); pErr == nil && pu.Host != "" {
-					allowed = sameOriginHost(origin, pu.Scheme+"://"+pu.Host)
-				}
-			}
-		}
-		if !allowed {
+		if !s.csrfOriginAllowed(r, origin) {
 			s.error(w, 403, "请求来源不受信任")
 			return false
 		}
