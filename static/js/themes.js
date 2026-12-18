@@ -323,29 +323,354 @@
     render() { return renderIconByTheme(root.Vue.h, this.theme, this.name, true); }
   };
 
-  /* GPU-friendly pointer spotlight for Tech, Apple, Aurora & InkGold */
-  const FX_STYLES = new Set(['tech', 'apple', 'aurora', 'inkgold']);
+  /* Circular Iris View-Transition & Transition-Suppression Helper */
+  let activeVT = null;
+  function motionAllowed() {
+    if (!root.document) return false;
+    if (root.document.querySelector('#app.no-motion')) return false;
+    if (root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    return true;
+  }
+
+  function suppressTransitionsOnce(doc) {
+    const html = doc.documentElement;
+    html.setAttribute('data-vt-switching', '');
+    root.requestAnimationFrame(() => {
+      root.requestAnimationFrame(() => html.removeAttribute('data-vt-switching'));
+    });
+  }
+
+  function runThemeTransition(applyFn, ev) {
+    const doc = root.document;
+    if (!doc) { applyFn(); return; }
+    const hasEvent = ev && (typeof ev.clientX === 'number' || ev.currentTarget);
+    if (!hasEvent || !doc.startViewTransition || !motionAllowed() || doc.visibilityState === 'hidden') {
+      suppressTransitionsOnce(doc);
+      applyFn();
+      return;
+    }
+    let x = ev.clientX, y = ev.clientY;
+    if ((!x && !y) && ev.currentTarget && ev.currentTarget.getBoundingClientRect) {
+      const rect = ev.currentTarget.getBoundingClientRect();
+      x = rect.left + rect.width / 2;
+      y = rect.top + rect.height / 2;
+    }
+    const w = root.innerWidth || 1280, h = root.innerHeight || 800;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { x = w - 56; y = 32; }
+    const maxR = Math.ceil(Math.hypot(Math.max(x, w - x), Math.max(y, h - y)));
+    const html = doc.documentElement;
+    html.style.setProperty('--vt-x', Math.round(x) + 'px');
+    html.style.setProperty('--vt-y', Math.round(y) + 'px');
+    html.style.setProperty('--vt-r', maxR + 'px');
+    if (activeVT) { try { activeVT.skipTransition(); } catch (_) {} }
+    html.setAttribute('data-vt-switching', '');
+    try {
+      const vt = doc.startViewTransition(() => { applyFn(); });
+      activeVT = vt;
+      vt.finished.finally(() => {
+        if (activeVT === vt) activeVT = null;
+        html.removeAttribute('data-vt-switching');
+      });
+    } catch (_) {
+      html.removeAttribute('data-vt-switching');
+      applyFn();
+    }
+  }
+
+  /* 8-Theme GPU Ambient Canvas + Spring Micro-Tilt + Interactive Burst Engine */
+  const SPOTLIGHT_STYLES = new Set(['tech', 'apple', 'aurora', 'inkgold']);
   let fxBound = false;
+
   function bindInteractiveFX() {
     if (fxBound || !root.document || !root.addEventListener) return;
     fxBound = true;
-    let raf = 0, last = null;
+    const doc = root.document;
+    const html = doc.documentElement;
+
+    /* 1. Pointer Spotlight & Apple Spring-Damped 3D Micro-Tilt */
+    let spotRaf = 0, lastEv = null, tiltEl = null;
+    let curRx = 0, curRy = 0, tgtRx = 0, tgtRy = 0, tiltRaf = 0;
+    const stepTilt = () => {
+      curRx += (tgtRx - curRx) * 0.18;
+      curRy += (tgtRy - curRy) * 0.18;
+      if (tiltEl) {
+        tiltEl.style.setProperty('--rx', curRx.toFixed(2) + 'deg');
+        tiltEl.style.setProperty('--ry', curRy.toFixed(2) + 'deg');
+      }
+      if (Math.abs(tgtRx - curRx) > 0.02 || Math.abs(tgtRy - curRy) > 0.02) {
+        tiltRaf = root.requestAnimationFrame(stepTilt);
+      } else {
+        tiltRaf = 0;
+        if (!tgtRx && !tgtRy && tiltEl) {
+          tiltEl.style.removeProperty('--rx');
+          tiltEl.style.removeProperty('--ry');
+        }
+      }
+    };
+    const clearTilt = () => {
+      tgtRx = 0; tgtRy = 0;
+      if (tiltEl && !tiltRaf) tiltRaf = root.requestAnimationFrame(stepTilt);
+    };
+
+    /* 2. Shared Lightweight GPU Ambient & Burst Canvas */
+    const canvas = doc.createElement('canvas');
+    canvas.className = 'theme-fx-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    if (doc.body) doc.body.prepend(canvas);
+    const ctx = canvas.getContext && canvas.getContext('2d');
+    let cw = 0, ch = 0, dpr = 1, loopId = 0, px = -999, py = -999;
+    const N = 30;
+    const pts = Array.from({ length: N }, (_, i) => ({
+      x: ((i * 97) % 100) / 100,
+      y: ((i * 53) % 100) / 100,
+      vx: (((i * 31) % 20) - 10) * 0.00018 || 0.00014,
+      vy: (((i * 17) % 20) - 10) * 0.00018 || -0.00015,
+      s: 1.2 + (i % 4) * 0.75,
+      p: i * 0.65
+    }));
+    const bursts = [];
+
+    const resize = () => {
+      if (!ctx) return;
+      cw = root.innerWidth || 1280;
+      ch = root.innerHeight || 800;
+      dpr = Math.min(root.devicePixelRatio || 1, 1.75);
+      canvas.width = Math.round(cw * dpr);
+      canvas.height = Math.round(ch * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    root.addEventListener('resize', resize, { passive: true });
+
     root.addEventListener('pointermove', (ev) => {
-      if (!FX_STYLES.has(root.document.documentElement.getAttribute('data-style'))) return;
-      if (root.document.querySelector('#app.no-motion')) return;
-      last = ev;
-      if (raf) return;
-      raf = root.requestAnimationFrame(() => {
-        raf = 0;
-        const el = last?.target?.closest?.('.bento-card, .inst-card, .auth-showcase');
-        if (!el) return;
-        const r = el.getBoundingClientRect();
+      px = ev.clientX; py = ev.clientY;
+      if (!motionAllowed()) return;
+      const st = html.getAttribute('data-style') || 'classic';
+      if (!SPOTLIGHT_STYLES.has(st)) { if (tiltEl) clearTilt(); return; }
+      lastEv = ev;
+      if (spotRaf) return;
+      spotRaf = root.requestAnimationFrame(() => {
+        spotRaf = 0;
+        const card = lastEv?.target?.closest?.('.bento-card, .inst-card, .auth-showcase, .theme-studio-card');
+        if (!card) { clearTilt(); return; }
+        const r = card.getBoundingClientRect();
         if (!r.width) return;
-        el.style.setProperty('--mx', Math.round(last.clientX - r.left) + 'px');
-        el.style.setProperty('--my', Math.round(last.clientY - r.top) + 'px');
+        const lx = lastEv.clientX - r.left, ly = lastEv.clientY - r.top;
+        card.style.setProperty('--mx', Math.round(lx) + 'px');
+        card.style.setProperty('--my', Math.round(ly) + 'px');
+        if (st === 'apple' && lastEv.pointerType !== 'touch' && card.matches('.inst-card, .theme-studio-card, .auth-showcase')) {
+          if (tiltEl && tiltEl !== card) {
+            tiltEl.style.removeProperty('--rx');
+            tiltEl.style.removeProperty('--ry');
+          }
+          tiltEl = card;
+          tgtRy = ((lx / r.width) - 0.5) * 3.8;
+          tgtRx = (0.5 - (ly / r.height)) * 3.8;
+          if (!tiltRaf) tiltRaf = root.requestAnimationFrame(stepTilt);
+        } else if (tiltEl) {
+          clearTilt();
+        }
       });
     }, { passive: true });
+
+    root.addEventListener('pointerdown', (ev) => {
+      if (!ctx || !motionAllowed()) return;
+      const btn = ev.target?.closest?.('button, .inst-card, .style-option, .theme-studio-card');
+      if (!btn || btn.disabled) return;
+      const st = html.getAttribute('data-style') || 'classic';
+      if (st === 'minimal' || st === 'classic') return;
+      const palette = st === 'flat' ? ['#2563eb', '#f97316', '#10b981', '#eab308', '#7c3aed']
+        : st === 'cyber' ? ['#fcee0a', '#ff0055', '#00f0ff']
+        : st === 'aurora' ? ['#a855f7', '#ec4899', '#06b6d4']
+        : st === 'inkgold' ? ['#d4af37', '#f3e5ab', '#b88924']
+        : st === 'tech' ? ['#00e5ff', '#00f59b', '#38bdf8']
+        : ['#007aff', '#5856d6', '#34c759'];
+      const count = st === 'flat' ? 7 : 5;
+      for (let i = 0; i < count; i++) {
+        const ang = (Math.PI * 2 * i) / count + (st === 'flat' ? 0.25 : Math.random() * 0.4);
+        const spd = (st === 'flat' ? 2.1 : 1.5) + (i % 3) * 0.65;
+        bursts.push({
+          x: ev.clientX, y: ev.clientY,
+          vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+          life: 1, dec: st === 'flat' ? 0.042 : 0.05,
+          c: palette[i % palette.length], shape: i % 3, st
+        });
+      }
+      ensureLoop();
+    }, { passive: true });
+
+    const drawFrame = (now) => {
+      loopId = 0;
+      if (!ctx || doc.hidden || !motionAllowed()) {
+        if (ctx) ctx.clearRect(0, 0, cw, ch);
+        return;
+      }
+      const st = html.getAttribute('data-style') || 'classic';
+      const dark = html.getAttribute('data-theme') === 'dark';
+      ctx.clearRect(0, 0, cw, ch);
+      const t = now * 0.001;
+
+      if (st === 'tech') {
+        const col = dark ? '0,229,255' : '0,102,214';
+        const sec = dark ? '0,245,155' : '0,135,90';
+        const rx = cw * 0.86, ry = 132, rr = Math.min(118, cw * 0.12);
+        ctx.save();
+        ctx.strokeStyle = `rgba(${col},${dark ? 0.11 : 0.08})`;
+        ctx.lineWidth = 1;
+        [0.45, 0.75, 1].forEach((k) => { ctx.beginPath(); ctx.arc(rx, ry, rr * k, 0, Math.PI * 2); ctx.stroke(); });
+        const sw = (t * 0.85) % (Math.PI * 2);
+        const rg = ctx.createConicGradient ? ctx.createConicGradient(sw, rx, ry) : null;
+        if (rg) {
+          rg.addColorStop(0, `rgba(${col},${dark ? 0.16 : 0.1})`);
+          rg.addColorStop(0.14, 'rgba(0,0,0,0)');
+          rg.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = rg;
+          ctx.beginPath(); ctx.arc(rx, ry, rr, 0, Math.PI * 2); ctx.fill();
+        }
+        for (let i = 0; i < 24; i++) {
+          const p = pts[i];
+          p.x = (p.x + p.vx + 1) % 1; p.y = (p.y + p.vy + 1) % 1;
+          const x1 = p.x * cw, y1 = p.y * ch;
+          for (let j = i + 1; j < 24; j++) {
+            const q = pts[j], dx = x1 - q.x * cw, dy = y1 - q.y * ch, d2 = dx * dx + dy * dy;
+            if (d2 < 15600) {
+              ctx.strokeStyle = `rgba(${col},${(1 - d2 / 15600) * (dark ? 0.14 : 0.09)})`;
+              ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(q.x * cw, q.y * ch); ctx.stroke();
+            }
+          }
+          const mdx = x1 - px, mdy = y1 - py, md2 = mdx * mdx + mdy * mdy;
+          if (md2 < 24000) {
+            ctx.strokeStyle = `rgba(${sec},${(1 - md2 / 24000) * 0.24})`;
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(px, py); ctx.stroke();
+          }
+          ctx.fillStyle = `rgba(${i % 4 === 0 ? sec : col},${dark ? 0.38 : 0.26})`;
+          ctx.fillRect(x1 - 1.3, y1 - 1.3, 2.6, 2.6);
+        }
+        ctx.restore();
+      } else if (st === 'aurora') {
+        ctx.save();
+        const bands = [
+          { c: dark ? 'rgba(139,92,246,0.12)' : 'rgba(124,58,237,0.08)', y: 0.16, a: 34, f: 0.7 },
+          { c: dark ? 'rgba(236,72,153,0.10)' : 'rgba(236,72,153,0.06)', y: 0.26, a: 28, f: 0.95 },
+          { c: dark ? 'rgba(6,182,212,0.10)' : 'rgba(6,182,212,0.06)', y: 0.34, a: 24, f: 0.55 }
+        ];
+        bands.forEach((b, bi) => {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          for (let x = 0; x <= cw; x += 48) {
+            const yy = ch * b.y + Math.sin(x * 0.0032 + t * b.f + bi) * b.a + Math.cos(x * 0.0017 - t * 0.4) * 16;
+            ctx.lineTo(x, yy);
+          }
+          ctx.lineTo(cw, 0); ctx.closePath();
+          ctx.fillStyle = b.c; ctx.fill();
+        });
+        for (let i = 0; i < 22; i++) {
+          const p = pts[i];
+          p.y = (p.y - 0.00028 + 1) % 1;
+          const x = (p.x + Math.sin(t * 0.6 + p.p) * 0.012) * cw, y = p.y * ch;
+          const al = (0.2 + 0.25 * Math.sin(t * 1.8 + p.p)) * (dark ? 1 : 0.65);
+          ctx.fillStyle = i % 2 ? `rgba(236,72,153,${al})` : `rgba(167,139,250,${al})`;
+          ctx.beginPath(); ctx.arc(x, y, p.s, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      } else if (st === 'cyber') {
+        ctx.save();
+        for (let i = 0; i < 26; i++) {
+          const p = pts[i];
+          p.y = (p.y + 0.0022 + (i % 4) * 0.0007) % 1;
+          const x = p.x * cw, y = p.y * ch, len = 14 + (i % 4) * 9;
+          const rgb = i % 3 === 0 ? '0,240,255' : i % 3 === 1 ? '255,0,85' : '252,238,10';
+          const g = ctx.createLinearGradient(x, y - len, x, y);
+          g.addColorStop(0, `rgba(${rgb},0)`);
+          g.addColorStop(1, `rgba(${rgb},${dark ? 0.34 : 0.2})`);
+          ctx.strokeStyle = g; ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.moveTo(x, y - len); ctx.lineTo(x, y); ctx.stroke();
+        }
+        ctx.restore();
+      } else if (st === 'inkgold') {
+        ctx.save();
+        for (let i = 0; i < 24; i++) {
+          const p = pts[i];
+          p.y = (p.y - 0.00024 + 1) % 1;
+          const x = (p.x + Math.sin(t * 0.5 + p.p) * 0.008) * cw, y = p.y * ch;
+          const tw = (0.14 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.5 + p.p))) * (dark ? 1.15 : 0.75);
+          ctx.fillStyle = `rgba(212,175,55,${tw})`;
+          ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4);
+          ctx.fillRect(-p.s * 0.8, -p.s * 0.8, p.s * 1.6, p.s * 1.6);
+          ctx.restore();
+        }
+        ctx.restore();
+      } else if (st === 'apple') {
+        ctx.save();
+        const orbs = [
+          { x: cw * (0.18 + 0.05 * Math.sin(t * 0.28)), y: ch * (0.16 + 0.04 * Math.cos(t * 0.22)), r: 220, c: dark ? 'rgba(10,132,255,0.09)' : 'rgba(0,122,255,0.06)' },
+          { x: cw * (0.82 + 0.04 * Math.cos(t * 0.24)), y: ch * (0.24 + 0.05 * Math.sin(t * 0.3)), r: 200, c: dark ? 'rgba(191,90,242,0.08)' : 'rgba(88,86,214,0.05)' }
+        ];
+        orbs.forEach((o) => {
+          const g = ctx.createRadialGradient(o.x, o.y, 0, o.x, o.y, o.r);
+          g.addColorStop(0, o.c); g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g; ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2); ctx.fill();
+        });
+        ctx.restore();
+      } else if (st === 'minimal' && px > 0 && py > 0) {
+        ctx.save();
+        const sig = dark ? '#ff5630' : '#d9381e';
+        ctx.fillStyle = sig;
+        ctx.fillRect(px - 4, 0, 8, 2);
+        ctx.fillRect(0, py - 4, 2, 8);
+        ctx.restore();
+      } else if (st === 'classic') {
+        ctx.save();
+        for (let i = 0; i < 14; i++) {
+          const p = pts[i];
+          p.y = (p.y - 0.00018 + 1) % 1;
+          const x = (p.x + Math.sin(t * 0.4 + p.p) * 0.01) * cw, y = p.y * ch;
+          ctx.fillStyle = dark ? 'rgba(255,192,146,0.12)' : 'rgba(255,179,107,0.18)';
+          ctx.beginPath(); ctx.arc(x, y, p.s * 0.9, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      /* Interactive click bursts (Bauhaus pop, Cyber shards, Aurora/Tech/Gold sparks) */
+      for (let i = bursts.length - 1; i >= 0; i--) {
+        const b = bursts[i];
+        b.x += b.vx; b.y += b.vy; b.vx *= 0.94; b.vy *= 0.94; b.life -= b.dec;
+        if (b.life <= 0) { bursts.splice(i, 1); continue; }
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, b.life);
+        ctx.fillStyle = b.c;
+        ctx.translate(b.x, b.y);
+        const sz = (b.st === 'flat' ? 4.2 : 2.8) * (0.5 + b.life * 0.6);
+        if (b.shape === 0) { ctx.beginPath(); ctx.arc(0, 0, sz, 0, Math.PI * 2); ctx.fill(); }
+        else if (b.shape === 1) { ctx.fillRect(-sz, -sz, sz * 2, sz * 2); }
+        else { ctx.beginPath(); ctx.moveTo(0, -sz * 1.2); ctx.lineTo(sz, sz); ctx.lineTo(-sz, sz); ctx.closePath(); ctx.fill(); }
+        ctx.restore();
+      }
+
+      const needsContinuous = st === 'tech' || st === 'aurora' || st === 'cyber' || st === 'inkgold' || st === 'apple' || st === 'classic' || bursts.length > 0;
+      if (needsContinuous) loopId = root.requestAnimationFrame(drawFrame);
+    };
+
+    const ensureLoop = () => {
+      if (!loopId && ctx && !doc.hidden && motionAllowed()) {
+        loopId = root.requestAnimationFrame(drawFrame);
+      }
+    };
+    root.addEventListener('pointermove', () => {
+      if ((html.getAttribute('data-style') || 'classic') === 'minimal') ensureLoop();
+    }, { passive: true });
+    doc.addEventListener('visibilitychange', () => {
+      if (doc.hidden && loopId) { root.cancelAnimationFrame(loopId); loopId = 0; }
+      else ensureLoop();
+    });
+    if (typeof MutationObserver !== 'undefined') {
+      const mo = new MutationObserver(() => ensureLoop());
+      mo.observe(html, { attributes: true, attributeFilter: ['data-style', 'data-theme'] });
+      const appEl = doc.getElementById('app');
+      if (appEl) mo.observe(appEl, { attributes: true, attributeFilter: ['class'] });
+    }
+    ensureLoop();
   }
 
-  return { THEMES, normalizeStyle, getThemeMeta, renderSticker, renderIconByTheme, NavIconComponent, bindInteractiveFX };
+  return { THEMES, normalizeStyle, getThemeMeta, renderSticker, renderIconByTheme, NavIconComponent, bindInteractiveFX, runThemeTransition };
 });

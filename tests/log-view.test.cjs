@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const logs = require('../static/log-view.js');
+const logs = require('../static/js/journal-panel.js');
 const context = vm.createContext({ console, setTimeout, clearTimeout });
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/vue.global.prod.js'), 'utf8'), context);
 const Vue = context.Vue;

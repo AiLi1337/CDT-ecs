@@ -67,15 +67,22 @@
       grid: { left: 8, right: 14, top: 16, bottom: 5, containLabel: true },
       xAxis: { type: 'category', data: labels, boundaryGap: false, axisLine: { show: resolved === 'minimal', lineStyle: { color: c.grid } }, axisTick: { show: false }, axisLabel: { color: c.text, fontSize: 11, hideOverlap: true, margin: 12 } },
       yAxis: { type: 'value', scale: true, splitNumber: 4, axisLabel: { color: c.text, fontSize: 11, formatter: '{value} GB' }, splitLine: { lineStyle: { color: c.grid, type: c.splitType } } },
-      tooltip: { trigger: 'axis', confine: true, renderMode: 'richText', backgroundColor: c.tooltipBg, borderColor: c.grid, textStyle: { color: c.ink, fontSize: 12 }, valueFormatter: (v) => (v == null ? '—' : v + ' GB') },
+      tooltip: {
+        trigger: 'axis', confine: true, renderMode: 'richText',
+        backgroundColor: c.tooltipBg, borderColor: c.grid,
+        axisPointer: { type: 'line', lineStyle: { color: c.point, width: 1, opacity: 0.55, type: resolved === 'minimal' ? 'solid' : 'dashed' } },
+        textStyle: { color: c.ink, fontSize: 12 },
+        valueFormatter: (v) => (v == null ? '—' : v + ' GB')
+      },
       series: [{
         name: '本月累计出站', type: 'line', data: values, showSymbol: values.length < 9,
         smooth: c.smooth, symbol: c.symbol, symbolSize: c.symbolSize,
+        emphasis: { scale: 1.35 },
         lineStyle: { width: c.width, color: c.line, shadowBlur: c.shadowBlur || 0, shadowColor: c.shadowColor || 'transparent' },
         itemStyle: { color: c.point },
         areaStyle: { color: areaColor }
       }]
-    }, { notMerge: false });
+    }, { notMerge: true });
   };
 
   return { renderTrafficTrend, dispose };

@@ -6,7 +6,26 @@
   const Charts = window.ECSCharts;
   const ThemeEngine = window.ECSThemes;
   const BillingDisplay = window.ECSBillingDisplay;
-  const LogView = window.ECSLogView;
+  const fallbackLogView = {
+    safeMessage: (msg) => String(msg || ''),
+    create() {
+      const state = reactive({
+        tab: 'action', level: 'all', search: '', mergeHeartbeats: true, auto: false,
+        items: [], expanded: {}, loading: false, loadingMore: false, clearing: false,
+        hasMore: false, pending: false, error: '日志展示脚本未加载，请检查浏览器拦截扩展或刷新重试'
+      });
+      const noop = () => Promise.resolve();
+      return {
+        state, displayRows: [], motionKey: 'fallback',
+        safeMessage: (m) => String(m || ''),
+        levelLabel: (t) => ({ error: '错误', warning: '警告', heartbeat: '心跳' }[t] || '信息'),
+        selectTab(t) { state.tab = t; },
+        start: noop, stop() {}, dispose() {}, refresh: noop, retry: noop,
+        loadMore: noop, clearSelected: noop, toggleExpanded() {}, copyLog() {}
+      };
+    }
+  };
+  const LogView = window.ECSLogView || fallbackLogView;
   const LogMotion = window.ECSLogMotion;
 
   const REGIONS = [
@@ -133,31 +152,40 @@
         document.documentElement.setAttribute('data-style', uiStyle.value);
       };
       applyTheme();
-      const setTheme = (mode) => {
-        themeMode.value = mode;
-        localStorage.setItem('ecs_theme', mode);
-        applyTheme();
-        nextTick(() => {
-          renderDashboardCharts();
-          renderHistoryModalChart();
-          renderDrawerChart();
-        });
+      const setTheme = (mode, ev) => {
+        const commit = () => {
+          themeMode.value = mode;
+          localStorage.setItem('ecs_theme', mode);
+          applyTheme();
+          nextTick(() => {
+            renderDashboardCharts();
+            renderHistoryModalChart();
+            renderDrawerChart();
+          });
+        };
+        if (ThemeEngine?.runThemeTransition) ThemeEngine.runThemeTransition(commit, ev);
+        else commit();
       };
-      const setUiStyle = (style) => {
+      const setUiStyle = (style, ev) => {
         const next = ThemeEngine ? ThemeEngine.normalizeStyle(style) : 'classic';
-        uiStyle.value = next;
         styleMenuOpen.value = false;
-        localStorage.setItem('ecs_ui_style', next);
-        applyTheme();
-        nextTick(() => {
-          renderDashboardCharts();
-          renderHistoryModalChart();
-          renderDrawerChart();
-        });
+        if (uiStyle.value === next) return;
+        const commit = () => {
+          uiStyle.value = next;
+          localStorage.setItem('ecs_ui_style', next);
+          applyTheme();
+          nextTick(() => {
+            renderDashboardCharts();
+            renderHistoryModalChart();
+            renderDrawerChart();
+          });
+        };
+        if (ThemeEngine?.runThemeTransition) ThemeEngine.runThemeTransition(commit, ev);
+        else commit();
       };
-      const cycleTheme = () => {
+      const cycleTheme = (ev) => {
         const order = ['system', 'light', 'dark'];
-        setTheme(order[(order.indexOf(themeMode.value) + 1) % order.length]);
+        setTheme(order[(order.indexOf(themeMode.value) + 1) % order.length], ev);
       };
 
       // Auth & Init state
@@ -345,6 +373,31 @@
       const visiblePools=computed(()=>selectedPool.value?[selectedPool.value]:pools.value);
       const multiPool=computed(()=>visiblePools.value.length>1);
       const summary=computed(()=>window.ECSDashboard.summary(visiblePools.value));
+      const tweenedUsed=ref(null);
+      let usedRaf=0;
+      watch(()=>summary.value.valid ? summary.value.used : null, (target, prev) => {
+        if (usedRaf) { cancelAnimationFrame(usedRaf); usedRaf = 0; }
+        if (target == null || prev == null || !allowMotion.value || uiStyle.value === 'classic' || Math.abs(target - prev) < 0.01) {
+          tweenedUsed.value = target;
+          return;
+        }
+        const from = tweenedUsed.value ?? prev;
+        const start = performance.now();
+        const dur = 320;
+        const step = (now) => {
+          const p = Math.min(1, (now - start) / dur);
+          const ease = 1 - Math.pow(1 - p, 3);
+          tweenedUsed.value = from + (target - from) * ease;
+          if (p < 1) usedRaf = requestAnimationFrame(step);
+          else { tweenedUsed.value = target; usedRaf = 0; }
+        };
+        usedRaf = requestAnimationFrame(step);
+      }, { immediate: true });
+      const displayUsedGb=computed(()=>{
+        if (!summary.value.valid) return '—';
+        const v = (allowMotion.value && uiStyle.value !== 'classic' && tweenedUsed.value != null) ? tweenedUsed.value : summary.value.used;
+        return Number(v).toFixed(2);
+      });
       const protectionText=(list)=>window.ECSDashboard.protectionLabel(list,savedThreshold.value,savedAction.value,config.value.dry_run);
       const protectionLabel=computed(()=>protectionText(visiblePools.value));
       const poolProtection=p=>p?protectionText([p]):'';
@@ -2768,7 +2821,7 @@
         // constants
         REGIONS, OS_OPTIONS, INSTANCE_TYPES, WEEKDAYS, WEBHOOK_PRESETS, currentOrigin,
         themeMode, isDark, setTheme, cycleTheme, themeText, uiStyle, setUiStyle, styleMenuOpen, themeList, currentThemeMeta, motion, allowMotion, nav, privacy, togglePrivacy, showBrand, displayedLogo, logoChoice, logos, logo, bandwidth, poolIndex, rowPool, shortcutKey, pageTitle,
-        readError,backupStatus,activity,pools,poolKey,summary,multiPool,protectionLabel,poolProtection,gb,issue,regionName,meterState,poolWarning,poolWarnings,
+        readError,backupStatus,activity,pools,poolKey,summary,displayUsedGb,multiPool,protectionLabel,poolProtection,gb,issue,regionName,meterState,poolWarning,poolWarnings,
         alertList,visibleInstances,sparkline,lastSample,costLabel,trendPoints,
         privateText,safeLog,accountTotal,protectedName,protectClick,localGif,gifSelected,useGif,selectPortrait,importLogoGif,removeLogoGif,savedThreshold,savedAction,openInstanceLogs,
         reloadView,tasks,showTasks,resumeTask,revealTask,sim,simulate,uploadBackup,toggleDay,recommended,recommendQuota,discover,
@@ -2835,6 +2888,8 @@
   };
   if (LogMotion?.directive) {
     app.directive('log-motion', LogMotion.directive);
+  } else {
+    app.directive('log-motion', {});
   }
   app.mount('#app');
 })();

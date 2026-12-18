@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname, '../static/log-motion.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../static/js/journal-motion.js'), 'utf8');
 
 function fixture(reduced = false) {
     const globalEvents = new Map(), localEvents = new Map(), mediaEvents = new Map(), animations = [];

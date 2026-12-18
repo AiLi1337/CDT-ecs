@@ -56,3 +56,61 @@ test('all 7 custom themes render completely distinct non-Umaru vector icon sets'
     assert.equal(new Set(navRendered).size, 7, `nav icon "${navItem.id}" must be distinct across all 7 custom themes`);
   }
 });
+
+test('runThemeTransition handles instant fallback, circular iris coordinates and mid-flight interruption', async () => {
+  let directCount = 0;
+  Themes.runThemeTransition(() => { directCount++; });
+  assert.equal(directCount, 1);
+
+  const props = {};
+  const attrs = new Set();
+  let skipped = 0;
+  const mockRoot = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    matchMedia: () => ({ matches: false }),
+    document: {
+      visibilityState: 'visible',
+      querySelector: () => null,
+      documentElement: {
+        style: { setProperty: (k, v) => { props[k] = v; } },
+        setAttribute: (k) => attrs.add(k),
+        removeAttribute: (k) => attrs.delete(k)
+      },
+      startViewTransition(cb) {
+        cb();
+        return {
+          skipTransition() { skipped++; },
+          finished: Promise.resolve()
+        };
+      }
+    }
+  };
+  const sandbox = { module: { exports: {} } };
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../static/js/themes.js'), 'utf8'), { ...mockRoot, module: sandbox.module, exports: sandbox.module.exports, globalThis: mockRoot });
+  const domThemes = sandbox.module.exports;
+
+  let applied = 0;
+  domThemes.runThemeTransition(() => { applied++; }, { clientX: 1320, clientY: 36 });
+  domThemes.runThemeTransition(() => { applied++; }, { clientX: 400, clientY: 500 });
+  assert.equal(applied, 2);
+  assert.equal(skipped, 1, 'earlier view transition should be skipped on rapid switch');
+  assert.equal(props['--vt-x'], '400px');
+  assert.equal(props['--vt-y'], '500px');
+  assert.ok(parseInt(props['--vt-r'], 10) > 1000);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(attrs.has('data-vt-switching'), false);
+});
+
+test('script asset URLs avoid EasyPrivacy/uBlock Origin Lite filter substrings like /log-view.js', () => {
+  const root = path.resolve(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'template.html'), 'utf8');
+  const scriptSrcs = [...html.matchAll(/<script\s+src="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(scriptSrcs.length >= 10);
+  for (const src of scriptSrcs) {
+    assert.doesNotMatch(src, /log[-_]?view|log[-_]?motion|analytics|telemetry|tracker/i, `unsafe adblock-prone script path: ${src}`);
+    const cleanRel = src.split('?')[0];
+    assert.ok(fs.existsSync(path.join(root, cleanRel)), `referenced script must exist on disk: ${cleanRel}`);
+  }
+});

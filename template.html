@@ -7,7 +7,7 @@
   <link rel="icon" type="image/webp" href="static/img/umaru-avatar.webp">
   <link rel="stylesheet" href="static/css/app.css?v=__ASSET_VERSION__-cost5">
   <link rel="stylesheet" href="static/css/layout.css?v=__ASSET_VERSION__">
-  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-themes2">
+  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-themes4">
 </head>
 <body>
 <div id="app" v-cloak :class="{'no-motion':!allowMotion}">
@@ -88,7 +88,7 @@
               </button>
             </div>
             <div class="login-style-grid" role="group" aria-label="选择界面风格">
-              <button v-for="t in themeList" :key="'login-'+t.id" type="button" class="login-style-btn" :class="{ active: uiStyle === t.id }" @click="setUiStyle(t.id)">
+              <button v-for="t in themeList" :key="'login-'+t.id" type="button" class="login-style-btn" :class="{ active: uiStyle === t.id }" @click="setUiStyle(t.id, $event)">
                 <i :style="{ background: t.swatches[2] }"></i>{{ t.short }}
               </button>
             </div>
@@ -127,7 +127,7 @@
                 <span>{{ currentThemeMeta.name }}</span>
               </div>
               <div class="style-popover-list">
-                <button v-for="t in themeList" :key="'top-'+t.id" type="button" class="style-option" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id)">
+                <button v-for="t in themeList" :key="'top-'+t.id" type="button" class="style-option" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id, $event)">
                   <img class="style-option-thumb" :src="t.logo" alt="" draggable="false">
                   <span class="style-option-meta">
                     <span class="style-option-title">
@@ -142,9 +142,9 @@
               </div>
               <div class="style-popover-foot">
                 <div class="seg-group">
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light')"><sticker name="sun"></sticker>浅色</button>
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark')"><sticker name="moon"></sticker>深色</button>
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system')"><sticker name="system"></sticker>系统</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light', $event)"><sticker name="sun"></sticker>浅色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark', $event)"><sticker name="moon"></sticker>深色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system', $event)"><sticker name="system"></sticker>系统</button>
                 </div>
               </div>
             </div>
@@ -188,7 +188,7 @@
                 </select>
                 <span v-else-if="pools.length" class="solo">{{privacy?'流量池 1':pools[0].name}}</span>
               </div>
-              <div class="usage-number"><strong>{{summary.valid ? summary.used.toFixed(2) : '—'}}</strong> GB <small v-if="summary.valid">/ {{Number(summary.max.toFixed(2))}} GB</small></div>
+              <div class="usage-number"><strong>{{displayUsedGb}}</strong> GB <small v-if="summary.valid">/ {{Number(summary.max.toFixed(2))}} GB</small></div>
               <div class="meter-line">
                 <div class="glow-meter" aria-hidden="true"><div class="glow-meter-fill" :class="multiPool?'':meterState(summary.pct)" :style="{width: Math.min(100,summary.pct)+'%'}"></div><i v-if="!multiPool" class="glow-meter-pin" :style="{left:savedThreshold+'%'}"></i></div>
                 <b>{{summary.valid?formatPct(summary.pct):'—'}}</b>
@@ -1128,7 +1128,7 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
             </div>
             <div class="card-body">
               <div class="theme-studio-grid" role="group" aria-label="选择界面主题风格">
-                <button v-for="t in themeList" :key="'studio-'+t.id" type="button" class="theme-studio-card" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id)">
+                <button v-for="t in themeList" :key="'studio-'+t.id" type="button" class="theme-studio-card" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id, $event)">
                   <div class="theme-studio-banner">
                     <img class="studio-hero" :src="t.hero" alt="" draggable="false">
                     <img class="studio-logo" :src="t.logo" alt="" draggable="false">
@@ -1156,9 +1156,9 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
               <div class="field">
                 <label class="field-label">主题模式</label>
                 <div class="seg-group">
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark')"><sticker name="moon"></sticker>深色</button>
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light')"><sticker name="sun"></sticker>浅色</button>
-                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system')"><sticker name="system"></sticker>跟随系统</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark', $event)"><sticker name="moon"></sticker>深色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light', $event)"><sticker name="sun"></sticker>浅色</button>
+                  <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system', $event)"><sticker name="system"></sticker>跟随系统</button>
                 </div>
               </div>
               <div v-if="uiStyle === 'classic'" class="field"><div class="field-label">小埋头像 <small>仅在此浏览器生效</small></div>
@@ -2170,14 +2170,14 @@ docker compose pull && docker compose up -d</div>
 <script src="static/vue.global.prod.js?v=__ASSET_VERSION__"></script>
 <script src="static/echarts.min.js?v=__ASSET_VERSION__"></script>
 <script src="static/billing-display.js?v=__ASSET_VERSION__"></script>
-<script src="static/log-view.js?v=__ASSET_VERSION__"></script>
-<script src="static/log-motion.js?v=__ASSET_VERSION__"></script>
+<script src="static/js/journal-panel.js?v=__ASSET_VERSION__"></script>
+<script src="static/js/journal-motion.js?v=__ASSET_VERSION__"></script>
 <script src="static/js/api.js?v=__ASSET_VERSION__"></script>
-<script src="static/js/charts.js?v=__ASSET_VERSION__-themes2"></script>
+<script src="static/js/charts.js?v=__ASSET_VERSION__-themes4"></script>
 <script src="static/js/dashboard.js?v=__ASSET_VERSION__-cost5"></script>
 <script src="static/js/insights.js?v=__ASSET_VERSION__-insights1"></script>
-<script src="static/js/themes.js?v=__ASSET_VERSION__-themes2"></script>
-<script src="static/js/stickers.js?v=__ASSET_VERSION__-themes2"></script>
-<script src="static/js/app.js?v=__ASSET_VERSION__-themes2"></script>
+<script src="static/js/themes.js?v=__ASSET_VERSION__-themes4"></script>
+<script src="static/js/stickers.js?v=__ASSET_VERSION__-themes4"></script>
+<script src="static/js/app.js?v=__ASSET_VERSION__-themes4"></script>
 </body>
 </html>
