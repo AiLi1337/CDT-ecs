@@ -7,7 +7,7 @@
   <link rel="icon" type="image/webp" href="static/img/umaru-avatar.webp">
   <link rel="stylesheet" href="static/css/app.css?v=__ASSET_VERSION__-cost5">
   <link rel="stylesheet" href="static/css/layout.css?v=__ASSET_VERSION__">
-  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-themes1">
+  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-themes2">
 </head>
 <body>
 <div id="app" v-cloak :class="{'no-motion':!allowMotion}">
@@ -82,15 +82,14 @@
           </div>
           <div class="stack" style="gap:10px;margin-top:22px;padding-top:16px;border-top:1px solid var(--border)">
             <div class="row-between">
-              <span class="text-xs text-muted">界面风格</span>
-              <div class="seg-group">
-                <button v-for="t in themeList" :key="'login-'+t.id" type="button" class="seg-btn" :class="{ active: uiStyle === t.id }" @click="setUiStyle(t.id)">{{ t.short }}</button>
-              </div>
-            </div>
-            <div class="row-between">
-              <span class="text-xs text-muted">明暗模式</span>
+              <span class="text-xs text-muted">界面风格（8 套）</span>
               <button type="button" class="btn btn-xs" @click="cycleTheme"><sticker :name="themeMode==='system'?'system':isDark?'moon':'sun'"></sticker>
                 {{ themeMode === 'dark' ? '深色' : themeMode === 'light' ? '浅色' : '跟随系统' }}
+              </button>
+            </div>
+            <div class="login-style-grid" role="group" aria-label="选择界面风格">
+              <button v-for="t in themeList" :key="'login-'+t.id" type="button" class="login-style-btn" :class="{ active: uiStyle === t.id }" @click="setUiStyle(t.id)">
+                <i :style="{ background: t.swatches[2] }"></i>{{ t.short }}
               </button>
             </div>
           </div>
@@ -124,18 +123,20 @@
             </button>
             <div v-if="styleMenuOpen" class="style-popover" role="dialog" aria-label="选择界面风格" data-share-safe @click.stop>
               <div class="style-popover-head">
-                <span>界面主题风格</span>
+                <span>界面主题工坊（8 套独立风格）</span>
                 <span>{{ currentThemeMeta.name }}</span>
               </div>
               <div class="style-popover-list">
                 <button v-for="t in themeList" :key="'top-'+t.id" type="button" class="style-option" :class="{ active: uiStyle === t.id }" :aria-pressed="uiStyle === t.id" data-share-safe @click="setUiStyle(t.id)">
                   <img class="style-option-thumb" :src="t.logo" alt="" draggable="false">
                   <span class="style-option-meta">
-                    <span class="style-option-title">{{ t.name }}<span class="style-option-badge">{{ t.tag }}</span></span>
+                    <span class="style-option-title">
+                      <span>{{ t.name }}</span>
+                      <span class="style-swatches" aria-hidden="true">
+                        <i v-for="(sw, si) in t.swatches" :key="si" :style="{ background: sw }"></i>
+                      </span>
+                    </span>
                     <span class="style-option-desc">{{ t.desc }}</span>
-                  </span>
-                  <span class="style-swatches" aria-hidden="true">
-                    <i v-for="(sw, si) in t.swatches" :key="si" :style="{ background: sw }"></i>
                   </span>
                 </button>
               </div>
@@ -1120,14 +1121,10 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
           <div class="bento-card span-12">
             <div class="card-head bordered">
               <div>
-                <h2 class="card-title"><sticker name="palette"></sticker>多主题视觉工坊</h2>
-                <p class="card-sub">五套独立设计的界面语言、专属徽标、矢量图标体系与动态特效，点击即可无刷新切换（右上角亦可随时快速切换）</p>
+                <h2 class="card-title"><sticker name="palette"></sticker>多主题视觉工坊（8 套独立风格）</h2>
+                <p class="card-sub">八套完全独立的界面语言、专属生图徽标、定制矢量图标库与 GPU 动态光效，点击即刻无刷新切换（右上角亦可随时快速切换）</p>
               </div>
-              <div class="seg-group">
-                <button type="button" class="seg-btn" :class="{ active: themeMode === 'dark' }" data-share-safe @click="setTheme('dark')"><sticker name="moon"></sticker>深色</button>
-                <button type="button" class="seg-btn" :class="{ active: themeMode === 'light' }" data-share-safe @click="setTheme('light')"><sticker name="sun"></sticker>浅色</button>
-                <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system')"><sticker name="system"></sticker>跟随系统</button>
-              </div>
+              <span class="tag tag-signal">{{ currentThemeMeta.name }} · {{ themeText }}</span>
             </div>
             <div class="card-body">
               <div class="theme-studio-grid" role="group" aria-label="选择界面主题风格">
@@ -2176,11 +2173,11 @@ docker compose pull && docker compose up -d</div>
 <script src="static/log-view.js?v=__ASSET_VERSION__"></script>
 <script src="static/log-motion.js?v=__ASSET_VERSION__"></script>
 <script src="static/js/api.js?v=__ASSET_VERSION__"></script>
-<script src="static/js/charts.js?v=__ASSET_VERSION__-cost5"></script>
+<script src="static/js/charts.js?v=__ASSET_VERSION__-themes2"></script>
 <script src="static/js/dashboard.js?v=__ASSET_VERSION__-cost5"></script>
 <script src="static/js/insights.js?v=__ASSET_VERSION__-insights1"></script>
-<script src="static/js/themes.js?v=__ASSET_VERSION__-themes1"></script>
-<script src="static/js/stickers.js?v=__ASSET_VERSION__-themes1"></script>
-<script src="static/js/app.js?v=__ASSET_VERSION__-themes1"></script>
+<script src="static/js/themes.js?v=__ASSET_VERSION__-themes2"></script>
+<script src="static/js/stickers.js?v=__ASSET_VERSION__-themes2"></script>
+<script src="static/js/app.js?v=__ASSET_VERSION__-themes2"></script>
 </body>
 </html>
