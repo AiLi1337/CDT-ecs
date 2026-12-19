@@ -36,8 +36,12 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 		hasCost      bool
 		currency     string
 		costCurrency string
+		summary      *cloud.BillOverviewSummary
 	}
+	budgetGroupAccounts := w.activeBudgetRotationAccounts()
 	fetched := map[string]*bssSnapshot{}
+	handledGroups := map[string]bool{}
+	activeAKRegions := map[string]bool{}
 
 	for _, snapshot := range accounts {
 		if ctx.Err() != nil {
@@ -52,7 +56,8 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 			continue
 		}
 
-		scopeKey := account.AccessKeyID + "|" + account.SiteType
+		scopeKey := app.BillingScopeKey(account.AccessKeyID, account.SiteType)
+		activeAKRegions[account.AccessKeyID+"|"+account.RegionID] = true
 		snap, alreadyFetched := fetched[scopeKey]
 		if !alreadyFetched {
 			snap = &bssSnapshot{}
@@ -80,15 +85,17 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 					cached, valid = w.Store.GetBillingCache(account.ID, "bill_overview", cycle, 15*time.Minute)
 				}
 				// Older international rows may carry an incorrect CNY default.
-				if valid && cached["monthly_cost"] != nil && !(account.SiteType == "international" && cached["currency"] == "CNY" && cached["cost_currency"] == nil) {
+				if valid && cached["monthly_cost"] != nil && !(app.NormalizeSiteType(account.SiteType) == "international" && cached["currency"] == "CNY" && cached["cost_currency"] == nil) {
 					snap.monthlyCost = numberValue(cached["monthly_cost"])
 					snap.costCurrency = stringValue(cached["currency"])
 					snap.hasCost = true
-				} else if total, currency, oErr := billingClient.GetBillOverview(ctx, account.SiteType, cycle); oErr == nil {
-					snap.monthlyCost, snap.hasCost, snap.costCurrency = total, true, currency
-					item := map[string]any{"monthly_cost": total, "currency": currency, "cost_currency": currency}
+					snap.summary = summaryFromBillingCache(cached)
+				} else if summary, oErr := fetchBillOverviewSummary(ctx, client, account.SiteType, cycle); oErr == nil {
+					snap.monthlyCost, snap.hasCost, snap.costCurrency, snap.summary = summary.PretaxAmount, true, summary.Currency, summary
+					item := billingOverviewCachePayload(summary)
 					_ = w.Store.SetSharedBillingCache(scopeKey, "bill_overview", cycle, item)
 					_ = w.Store.SetBillingCache(account.ID, "bill_overview", cycle, item)
+					w.recordBillObservation(scopeKey, cycle, summary.PretaxAmount, now)
 				} else {
 					_ = w.Store.SetBillingCache(account.ID, "bill_overview", cycle, map[string]any{"error": oErr.Error()})
 				}
@@ -111,7 +118,11 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 				_ = w.Store.SetBillingCache(account.ID, "balance", "", map[string]any{"balance": snap.balance, "currency": snap.currency})
 			}
 			if snap.hasCost {
-				_ = w.Store.SetBillingCache(account.ID, "bill_overview", cycle, map[string]any{"monthly_cost": snap.monthlyCost, "currency": snap.costCurrency, "cost_currency": snap.costCurrency})
+				if snap.summary != nil {
+					_ = w.Store.SetBillingCache(account.ID, "bill_overview", cycle, billingOverviewCachePayload(snap.summary))
+				} else {
+					_ = w.Store.SetBillingCache(account.ID, "bill_overview", cycle, map[string]any{"monthly_cost": snap.monthlyCost, "currency": snap.costCurrency, "cost_currency": snap.costCurrency})
+				}
 			}
 		}
 
@@ -120,6 +131,7 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 		if !hasGroup {
 			continue
 		}
+		handledGroups[account.GroupKey] = true
 		if snap.hasBalance && group.BalanceAlertThreshold > 0 && snap.balance <= group.BalanceAlertThreshold {
 			if account.BalanceAlertedAt == 0 || now.Unix()-account.BalanceAlertedAt >= 24*3600 {
 				w.Store.AddLog("warning", fmt.Sprintf("账户余额预警 [%s]：当前余额 %.2f %s ≤ 阈值 %.2f", accountLabel(*account), snap.balance, snap.currency, group.BalanceAlertThreshold))
@@ -145,6 +157,17 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 				}
 			}
 			if evaluatedCost >= group.MonthlyBudgetLimit {
+				// If an enabled budget rotation group manages this account with an active
+				// lower/equal handoff threshold and is not in budget_exhausted phase, let
+				// the rotation engine perform graceful DNS + standby handoff rather than
+				// yanking the serving instance offline mid-flight.
+				if rgMeta, inBudgetRot := budgetGroupAccounts[account.ID]; inBudgetRot && rgMeta.Limit > 0 {
+					usdRate := numberValue(w.Store.GetSetting("usd_rate", "6.7088"))
+					convertedLimit := ConvertCurrency(rgMeta.Limit, rgMeta.Currency, snap.costCurrency, usdRate)
+					if convertedLimit <= group.MonthlyBudgetLimit && snap.monthlyCost < group.MonthlyBudgetLimit*1.15 {
+						continue
+					}
+				}
 				budgetAction := group.BudgetAction
 				if budgetAction == "" {
 					budgetAction = "notify_only"
@@ -159,14 +182,14 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 				if budgetAction == "stop_and_notify" && account.InstanceStatus == "Running" && !w.passive(account.ID, now) {
 					shutdownMode := w.Store.GetSetting("shutdown_mode", "KeepCharging")
 					forceStop := w.Store.GetSetting("force_stop", "0") == "1"
-					if stopErr := w.stopWithMode(ctx, client, account.RegionID, account.InstanceID, shutdownMode, forceStop); stopErr != nil {
+					if actualMode, stopErr := w.stopInstancePreferred(ctx, client, account, shutdownMode, forceStop); stopErr != nil {
 						w.Store.AddLog("error", "月费预算熔断停机失败: "+stopErr.Error())
 					} else {
 						account.InstanceStatus = "Stopping"
 						account.ScheduleBlockedByTraffic = true
 						_ = w.Store.SetInstanceStatus(account.ID, "Stopping")
 						_ = w.Store.SetGroupScheduleBlocked(account.GroupKey, true)
-						w.Store.AddLog("warning", fmt.Sprintf("月费预算熔断已触发停机 [%s]：%s ≥ 上限 %.2f", account.InstanceID, costLabel, group.MonthlyBudgetLimit))
+						w.Store.AddLog("warning", fmt.Sprintf("月费预算熔断已触发停机 [%s]：%s ≥ 上限 %.2f（%s）", account.InstanceID, costLabel, group.MonthlyBudgetLimit, actualMode))
 					}
 				}
 				if account.BudgetAlertedAt == 0 || now.Unix()-account.BudgetAlertedAt >= 12*3600 {
@@ -179,6 +202,83 @@ func (w *Worker) refreshBillingAccounts(ctx context.Context, accounts []app.Acco
 					account.BudgetAlertedAt = now.Unix()
 					_ = w.Store.SetAlertTimestamps(account.ID, account.BalanceAlertedAt, account.BudgetAlertedAt)
 				}
+			}
+		}
+	}
+
+	// Also refresh balance/bill overview and notify-only alerts for account groups that currently have zero ECS instances.
+	for _, group := range groups {
+		if ctx.Err() != nil {
+			return
+		}
+		if handledGroups[group.GroupKey] || activeAKRegions[group.AccessKeyID+"|"+group.RegionID] || group.AccessKeyID == "" || group.AccessKeySecret == "" {
+			continue
+		}
+		scopeKey := app.BillingScopeKey(group.AccessKeyID, group.SiteType)
+		snap, alreadyFetched := fetched[scopeKey]
+		if !alreadyFetched {
+			client := w.Cloud
+			if w.CloudFactory != nil {
+				client = w.CloudFactory(group)
+			}
+			billingClient, ok := client.(cloud.BillingClient)
+			if !ok || client == nil {
+				continue
+			}
+			snap = &bssSnapshot{}
+			if cached, valid := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 15*time.Minute); valid {
+				snap.balance = numberValue(cached["balance"])
+				snap.currency = stringValue(cached["currency"])
+				snap.hasBalance = true
+			} else if balance, currency, bErr := billingClient.GetAccountBalance(ctx, group.SiteType); bErr == nil {
+				snap.balance, snap.currency, snap.hasBalance = balance, currency, true
+				_ = w.Store.SetSharedBillingCache(scopeKey, "balance", "", map[string]any{"balance": balance, "currency": currency})
+			}
+			cached, valid := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 15*time.Minute)
+			if valid && cached["monthly_cost"] != nil && !(app.NormalizeSiteType(group.SiteType) == "international" && cached["currency"] == "CNY" && cached["cost_currency"] == nil) {
+				snap.monthlyCost = numberValue(cached["monthly_cost"])
+				snap.costCurrency = stringValue(cached["currency"])
+				snap.hasCost = true
+				snap.summary = summaryFromBillingCache(cached)
+			} else if summary, oErr := fetchBillOverviewSummary(ctx, client, group.SiteType, cycle); oErr == nil {
+				snap.monthlyCost, snap.hasCost, snap.costCurrency, snap.summary = summary.PretaxAmount, true, summary.Currency, summary
+				_ = w.Store.SetSharedBillingCache(scopeKey, "bill_overview", cycle, billingOverviewCachePayload(summary))
+				w.recordBillObservation(scopeKey, cycle, summary.PretaxAmount, now)
+			}
+			fetched[scopeKey] = snap
+		}
+		label := group.Remark
+		if label == "" {
+			label = group.GroupKey
+		}
+		if snap.hasBalance && group.BalanceAlertThreshold > 0 && snap.balance <= group.BalanceAlertThreshold {
+			if w.Store.AlertOnce("group_balance_"+group.GroupKey, 24*3600, now) {
+				w.Store.AddLog("warning", fmt.Sprintf("账户余额预警 [%s]：当前余额 %.2f %s ≤ 阈值 %.2f", label, snap.balance, snap.currency, group.BalanceAlertThreshold))
+				w.dispatchEvent(ctx, notify.Event{
+					Title:     "账户余额不足预警",
+					Summary:   fmt.Sprintf("%s 余额 %.2f %s（低于预警线 %.2f）", label, snap.balance, snap.currency, group.BalanceAlertThreshold),
+					AccountID: label,
+					Text:      fmt.Sprintf("【ECS 控制台】账户余额预警\n账号组: %s\n当前可用余额: %.2f %s\n预警阈值: %.2f %s\n时间: %s", label, snap.balance, snap.currency, group.BalanceAlertThreshold, snap.currency, bjNow.Format("2006-01-02 15:04:05")),
+				})
+			}
+		}
+		if snap.hasCost && group.MonthlyBudgetLimit > 0 {
+			evaluatedCost := snap.monthlyCost
+			costLabel := fmt.Sprintf("本月已消费 %.2f %s", snap.monthlyCost, snap.costCurrency)
+			if group.BudgetExtrapolate && elapsedDays >= 2 {
+				projected := snap.monthlyCost / elapsedDays * daysInMonth
+				if projected > evaluatedCost {
+					evaluatedCost = projected
+					costLabel = fmt.Sprintf("本月已消费 %.2f %s（外推月费约 %.2f %s）", snap.monthlyCost, snap.costCurrency, projected, snap.costCurrency)
+				}
+			}
+			if evaluatedCost >= group.MonthlyBudgetLimit && w.Store.AlertOnce("group_budget_"+group.GroupKey, 12*3600, now) {
+				w.dispatchEvent(ctx, notify.Event{
+					Title:     "月费预算超限告警",
+					Summary:   fmt.Sprintf("%s %s（预算上限 %.2f）", label, costLabel, group.MonthlyBudgetLimit),
+					AccountID: label,
+					Text:      fmt.Sprintf("【ECS 控制台】月费预算超限\n账号组: %s\n%s\n月费预算上限: %.2f %s\n时间: %s", label, costLabel, group.MonthlyBudgetLimit, snap.costCurrency, bjNow.Format("2006-01-02 15:04:05")),
+				})
 			}
 		}
 	}

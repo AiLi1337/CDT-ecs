@@ -4,8 +4,10 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-compose_project="$(basename "$SCRIPT_DIR")"
-export ECS_COMPOSE_PROJECT_NAME="${ECS_COMPOSE_PROJECT_NAME:-$compose_project}"
+compose_project="$(basename "$SCRIPT_DIR" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g')"
+compose_project="${compose_project:-ecs-controller}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${ECS_COMPOSE_PROJECT_NAME:-$compose_project}}"
+export ECS_COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME"
 if git -C "$SCRIPT_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
     export ECS_COMMIT="$(git -C "$SCRIPT_DIR" rev-parse HEAD)"
     export ECS_VERSION="${ECS_VERSION:-$(git -C "$SCRIPT_DIR" rev-parse --short=8 HEAD)}"
@@ -67,7 +69,7 @@ generated_token=0
 # Do not copy credentials from an unrelated container with a matching name.
 if [[ -z "${ECS_SETUP_TOKEN:-}" ]]; then
     existing_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' ecs-controller 2>/dev/null || true)"
-    if [[ "$existing_project" == "$ECS_COMPOSE_PROJECT_NAME" ]]; then
+    if [[ "$existing_project" == "${COMPOSE_PROJECT_NAME:-$ECS_COMPOSE_PROJECT_NAME}" ]]; then
         existing_environment="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' ecs-controller 2>/dev/null || true)"
         while IFS= read -r entry; do
             case "$entry" in ECS_SETUP_TOKEN=*) ECS_SETUP_TOKEN="${entry#ECS_SETUP_TOKEN=}"; export ECS_SETUP_TOKEN; break ;; esac

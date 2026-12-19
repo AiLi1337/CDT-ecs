@@ -36,6 +36,7 @@ RUN apk add --no-cache ca-certificates tzdata su-exec \
 WORKDIR /app
 COPY --from=builder --chown=root:root /out/app/ /app/
 COPY --from=builder --chown=root:root /out/entrypoint-go.sh /entrypoint-go.sh
+RUN ln -sf /app/ecs-controller /usr/local/bin/ecs-controller
 
 ENV TZ=Asia/Shanghai \
     GOMEMLIMIT=44MiB \

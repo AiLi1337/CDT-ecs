@@ -366,10 +366,10 @@ func (w *Worker) pollAwaitingRotationsAt(ctx context.Context, now time.Time) {
 		}
 		if !stillTransient {
 			_ = w.Store.SetSetting(rotAwaitKey(rg.ID), "0")
-			if rg.ActiveAccountID > 0 {
+			if rg.ActiveAccountID > 0 && w.Store.GetSetting(cutKey(rg.ID), "") == "" {
 				if activeAcc, ok := accMap[rg.ActiveAccountID]; ok && activeAcc.InstanceStatus == "Running" {
-					if ip := effectiveAccountIP(activeAcc); ip != "" {
-						_ = w.SyncBoundDNSForGroup(ctx, rg, []string{ip}, true)
+					if ips := groupDesiredDNSIPs(rg, accMap); len(ips) > 0 {
+						_ = w.SyncBoundDNSForGroup(ctx, rg, ips, true)
 					}
 				}
 			}
@@ -380,11 +380,25 @@ func (w *Worker) pollAwaitingRotationsAt(ctx context.Context, now time.Time) {
 	}
 }
 
-func sortEligibleByLeastTraffic(eligible []app.Account) []app.Account {
+type balanceTrafficSnapshot struct {
+	used      float64
+	limit     float64
+	remaining float64
+	available bool
+}
+
+func sortEligibleByMostRemaining(eligible []app.Account, snaps map[int64]balanceTrafficSnapshot) []app.Account {
 	cp := make([]app.Account, len(eligible))
 	copy(cp, eligible)
 	sort.SliceStable(cp, func(i, j int) bool {
-		return cp[i].TrafficUsed < cp[j].TrafficUsed
+		si, sj := snaps[cp[i].ID], snaps[cp[j].ID]
+		if si.available != sj.available {
+			return si.available
+		}
+		if si.remaining != sj.remaining {
+			return si.remaining > sj.remaining
+		}
+		return si.used < sj.used
 	})
 	return cp
 }

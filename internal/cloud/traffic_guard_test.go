@@ -34,6 +34,29 @@ func TestGuardMetricAverageAndDuplicates(t *testing.T) {
 	}
 }
 
+func TestCurrentMonthTrafficFallsThroughHourlyNoData(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.FixedZone("CST", 8*3600)).UnixMilli()
+	// Dec 18 19:48 -> boundary is Dec 18 19:00 (> monthStart).
+	end := time.Date(2026, 12, 18, 19, 48, 0, 0, time.FixedZone("CST", 8*3600)).UnixMilli()
+	hourlyCalls, minuteCalls := 0, 0
+	srv := permissionService(func(req *http.Request) (*http.Response, error) {
+		q := req.URL.Query()
+		if q.Get("Period") == "3600" {
+			hourlyCalls++
+			return permissionResponse(200, map[string]any{"Datapoints": []map[string]any{}})
+		}
+		minuteCalls++
+		return permissionResponse(200, map[string]any{"Datapoints": []map[string]any{
+			{"timestamp": end - minuteMS, "Average": 8000},
+			{"timestamp": end, "Average": 8000},
+		}})
+	})
+	total, last, n, err := srv.CurrentMonthTraffic(t.Context(), "i-new", "203.0.113.3", start, end)
+	if err != nil || hourlyCalls == 0 || minuteCalls == 0 || n != 2 || last != end || total != 120000 {
+		t.Fatalf("expected fallthrough to minute window: total=%g last=%d n=%d hourly=%d minute=%d err=%v", total, last, n, hourlyCalls, minuteCalls, err)
+	}
+}
+
 func TestGuardHourlyAndMinuteHandoff(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.FixedZone("CST", 8*3600)).UnixMilli()
 	hour := time.Hour.Milliseconds()

@@ -4,6 +4,8 @@ set -Eeuo pipefail
 REPO_URL="${REPO_URL:-https://github.com/clawpai/CDT-ecs.git}"
 INSTALL_DIR="${INSTALL_DIR:-${HOME}/ecs-controller}"
 BRANCH="${BRANCH:-main}"
+dir_specified=0
+branch_specified=0
 deploy_args=()
 
 usage() {
@@ -19,11 +21,13 @@ while [[ $# -gt 0 ]]; do
         --dir)
             [[ $# -ge 2 ]] || { echo "--dir requires a path." >&2; exit 2; }
             INSTALL_DIR="$2"
+            dir_specified=1
             shift 2
             ;;
         --branch)
             [[ $# -ge 2 ]] || { echo "--branch requires a name." >&2; exit 2; }
             BRANCH="$2"
+            branch_specified=1
             shift 2
             ;;
         --build|--no-build)
@@ -47,13 +51,26 @@ if ! command -v git >/dev/null 2>&1; then
     exit 1
 fi
 
+update_repo() {
+    local dir="$1"
+    git -C "$dir" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+    if git -C "$dir" show-ref --verify --quiet "refs/heads/$BRANCH"; then
+        git -C "$dir" checkout "$BRANCH"
+        git -C "$dir" merge --ff-only "origin/$BRANCH"
+    else
+        git -C "$dir" checkout -B "$BRANCH" "origin/$BRANCH"
+    fi
+}
+
 script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-if [[ -f "$script_dir/deploy.sh" && -d "$script_dir/.git" ]]; then
+if [[ "$dir_specified" -eq 0 && -f "$script_dir/deploy.sh" && -d "$script_dir/.git" ]]; then
     project_dir="$script_dir"
+    if [[ "$branch_specified" -eq 1 ]]; then
+        update_repo "$project_dir"
+    fi
 elif [[ -d "$INSTALL_DIR/.git" ]]; then
     project_dir="$INSTALL_DIR"
-    git -C "$project_dir" fetch origin "$BRANCH"
-    git -C "$project_dir" pull --ff-only origin "$BRANCH"
+    update_repo "$project_dir"
 else
     if [[ -e "$INSTALL_DIR" ]]; then
         echo "Install directory exists but is not a Git repository: $INSTALL_DIR" >&2

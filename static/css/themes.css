@@ -1,5 +1,5 @@
 /* ==========================================================================
-   8-Theme Visual Studio & Motion Engine (Compact Token-Driven Architecture)
+   11-Theme Visual Studio & Motion Engine (Compact Token-Driven Architecture)
    Classic ([data-style="classic"] or unset) preserves all layout invariants.
    ========================================================================== */
 
@@ -62,7 +62,8 @@ h1, h2, .modal-title { text-wrap: balance; }
 }
 
 /* 1. Topbar Popover, Login 4x2 Selector & Settings 4x2 Studio Gallery */
-.topbar:has(.style-popover) { position: relative; z-index: 85; }
+.topbar:has(.style-popover) { position: relative; }
+:root .topbar:has(.style-popover), :root[data-style] .topbar:has(.style-popover) { z-index: 85; }
 .style-switcher-wrap { position: relative; display: inline-flex; align-items: center; }
 .tool.style-trigger {
   width: auto; min-width: 36px; height: 36px; padding: 0 10px 0 11px; border-radius: 999px; gap: 6px;
@@ -89,7 +90,7 @@ h1, h2, .modal-title { text-wrap: balance; }
   display: flex; align-items: center; justify-content: space-between;
   padding: 2px 4px 7px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 650; color: var(--ink-muted);
 }
-.style-popover-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.style-popover-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; max-height: min(62vh, 456px); overflow-y: auto; padding-right: 2px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .style-option {
   display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: center; gap: 9px;
   width: 100%; padding: 7px 9px; border-radius: 10px; border: 1px solid var(--border);
@@ -114,19 +115,22 @@ h1, h2, .modal-title { text-wrap: balance; }
 .style-popover-foot .seg-group { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); }
 .style-popover-foot .seg-btn { font-size: 11.5px; padding: 4px 6px; min-height: 28px; }
 
-/* Login 4x2 Style Pill Grid */
-.login-style-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; width: 100%; }
+/* Login Symmetrical Wrap Pill Grid (11 Themes) */
+.login-style-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; width: 100%; }
 .login-style-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  min-height: 30px; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--border);
+  flex: 0 1 calc(25% - 4px); min-width: 72px; min-height: 30px; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--border);
   background: var(--sub); color: var(--ink-muted); font-size: 12px; font-weight: 600;
 }
 .login-style-btn:hover { color: var(--ink); border-color: var(--accent); }
 .login-style-btn.active { background: var(--tint); color: var(--accent); border-color: var(--accent); }
-.login-style-btn i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.login-style-btn i { width: 6px; height: 6px; border-radius: 50%; border: 1px solid rgba(128, 128, 128, .35); flex: none; }
 
-/* Settings 4x2 Symmetrical Theme Studio Gallery */
+/* Settings Balanced Theme Studio Gallery (11 Themes: 4+4+3 desktop, 3-col tablet, 2-col mobile) */
 .theme-studio-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; }
+@media (max-width: 1080px) {
+  .theme-studio-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .theme-studio-card {
   position: relative; display: flex; flex-direction: column; gap: 7px; padding: 10px;
   border-radius: var(--r-card, 16px); border: 1.5px solid var(--border); background: var(--sub); text-align: left;
@@ -154,6 +158,9 @@ h1, h2, .modal-title { text-wrap: balance; }
 .theme-studio-desc { font-size: 11.5px; line-height: 1.45; color: var(--ink-muted); margin-top: auto; }
 
 /* Universal Layout Alignment Polish (applies cleanly everywhere) */
+.monthly :is(h1, h2, h3), .welcome :is(h1, h2, h3) { color: var(--room-text); }
+:root[data-style]:not([data-style="classic"]) .monthly .meter-line b { color: var(--room-text); }
+.welcome p { color: var(--room-muted); }
 .inst-card > :last-child { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--rule, var(--border)); }
 .switch input { inset: 0; width: 100%; height: 100%; }
 .switch-track { align-items: center; box-sizing: border-box; }
@@ -231,9 +238,17 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
 :root[data-style]:not([data-style="classic"]) .style-popover {
   border-radius: var(--r-card); border-width: var(--bw);
 }
-:root[data-style]:not([data-style="classic"]) .summary-pair .bento-card { border-width: 0; border-radius: 0; box-shadow: none; }
-:root[data-style]:not([data-style="classic"]) .summary-pair .monthly { border-radius: 0 !important; border-right: var(--bw) solid var(--border); }
-:root[data-style]:not([data-style="classic"]) .summary-pair .snapshot { border-top: var(--bw) solid var(--border); border-radius: 0; }
+@media (min-width: 1051px) {
+  :root[data-style]:not([data-style="classic"]) .summary-pair .bento-card { border-width: 0; border-radius: 0; box-shadow: none; }
+  :root[data-style]:not([data-style="classic"]) .summary-pair .monthly { border-radius: 0 !important; border-right: var(--bw) solid var(--border); }
+  :root[data-style]:not([data-style="classic"]) .summary-pair .snapshot { border-top: var(--bw) solid var(--border); border-radius: 0; }
+}
+@media (max-width: 1050px) {
+  :root[data-style]:not([data-style="classic"]) .summary-pair {
+    border: none !important; border-left: none !important; clip-path: none !important;
+    background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none !important;
+  }
+}
 :root[data-style]:not([data-style="classic"]) .btn,
 :root[data-style]:not([data-style="classic"]) .input,
 :root[data-style]:not([data-style="classic"]) .select,
@@ -242,9 +257,26 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
 :root[data-style]:not([data-style="classic"]) .notice,
 :root[data-style]:not([data-style="classic"]) .code-block,
 :root[data-style]:not([data-style="classic"]) .weekday-btn,
-:root[data-style]:not([data-style="classic"]) .book-options {
+:root[data-style]:not([data-style="classic"]) .book-options,
+:root[data-style]:not([data-style="classic"]) .batch-bar,
+:root[data-style]:not([data-style="classic"]) .rot-pool-ribbon,
+:root[data-style]:not([data-style="classic"]) .bill-overview-strip,
+:root[data-style]:not([data-style="classic"]) .wizard-step,
+:root[data-style]:not([data-style="classic"]) .wizard-scenario-card {
   border-radius: var(--r-ctrl); border-width: var(--bw);
 }
+:root[data-style]:not([data-style="classic"]) .wizard-scenario-card { border-radius: var(--r-card); }
+:root[data-style]:not([data-style="classic"]) .batch-bar {
+  background: color-mix(in srgb, var(--tint) 82%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+}
+:root[data-style="flat"] .wizard-scenario-card:hover { transform: translate(-2px, -2px); box-shadow: 3px 3px 0 var(--border) !important; }
+:root[data-style="flat"] .wizard-scenario-card.active { background: var(--tint) !important; border-color: var(--accent) !important; box-shadow: 3px 3px 0 var(--accent) !important; }
+:root[data-style="minimal"] .wizard-scenario-card.active,
+:root[data-style="minimal"] .wizard-step.active { border-color: var(--min-signal); box-shadow: 2px 2px 0 var(--min-signal); }
+:root[data-style="cyber"] .wizard-scenario-card { border-left: 3px solid var(--cy-acc); }
+:root[data-style="cyber"] .wizard-scenario-card.active { border-color: var(--cy-sec); box-shadow: -2px 0 0 #ff0055, 2px 0 0 #00f0ff; }
+:root[data-style="inkgold"] .wizard-scenario-card.active { border-color: var(--gold-line); box-shadow: 0 0 0 1px var(--gold-line); }
 :root[data-style]:not([data-style="classic"]) .book-options { width: 32px; height: 32px; line-height: 30px; border: 1px solid var(--border); }
 :root[data-style]:not([data-style="classic"]) .book-row:last-child { border-radius: 0 0 var(--r-card) var(--r-card); }
 :root[data-style]:not([data-style="classic"]) .node-card { border-top-color: var(--border) !important; }
@@ -399,7 +431,7 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   --r-card: 10px; --r-ctrl: 8px; --r-tag: 6px; --bw: 2px;
   --bg: #eef2f7; --panel: #ffffff; --stripe: #f5f8fc; --sub: #e2e8f0; --pearl: #ffffff; --rule: #cbd5e1; --border: #cbd5e1;
   --ink: #1e293b; --ink-muted: #58687f; --accent: #2563eb; --flat-sec: #f97316; --tint: #dbeafe;
-  --live: #059669; --live-bg: #d1fae5; --warn: #d97706; --warn-bg: #fef3c7; --danger: #dc2626; --danger-bg: #fee2e2;
+  --live: #059669; --live-bg: #d1fae5; --warn: #b45309; --warn-bg: #fef3c7; --danger: #dc2626; --danger-bg: #fee2e2;
   --button: #2563eb; --button-edge: #1d4ed8; --button-ink: #ffffff;
   --sky: #0284c7; --sky-wash: #e0f2fe; --dusk: #7c3aed; --dusk-wash: #ede9fe;
   --bill-bg: #fef3c7; --bill-border: #f59e0b; --bill-ink: #92400e;
@@ -411,7 +443,7 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   --bg: #151e2d; --panel: #1e293b; --stripe: #243247; --sub: #2b3b54; --pearl: #1e293b; --rule: #384c6b; --border: #384c6b;
   --ink: #f1f5f9; --ink-muted: #94a3b8; --accent: #3b82f6; --flat-sec: #fb923c; --tint: #1e3a6d;
   --live: #10b981; --live-bg: #064e3b; --warn: #f59e0b; --warn-bg: #452c07; --danger: #ef4444; --danger-bg: #4c1419;
-  --button: #3b82f6; --button-edge: #2563eb; --button-ink: #ffffff;
+  --button: #2563eb; --button-edge: #1d4ed8; --button-ink: #ffffff;
   --sky: #38bdf8; --sky-wash: #0c3552; --dusk: #a78bfa; --dusk-wash: #2e1d59;
   --bill-bg: #3b2a10; --bill-border: #d97706; --bill-ink: #fde68a;
   --room-base: #1e293b; --room-text: #f8fafc; --room-muted: #94a3b8; --room-track: #384c6b; --room-selector: #2b3b54;
@@ -444,8 +476,11 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
 }
 :root[data-style="flat"] .btn:active:not(:disabled):not(.btn-ghost) { transform: translate(0, 0); box-shadow: none !important; }
 :root[data-style="flat"] .btn.btn-primary, :root[data-style="flat"] .btn.btn-primary:hover:not(:disabled) {
-  background: var(--button) !important; color: #fff !important; border-color: var(--button-edge) !important; font-weight: 700;
+  background: var(--button) !important; color: #fff !important; border-color: var(--button-edge) !important; font-weight: 700; --flat-cut: var(--button);
 }
+:root[data-style="flat"] .seg-btn.active { --flat-cut: var(--accent); }
+:root[data-style="flat"] .btn-danger { --flat-cut: var(--danger-bg); }
+:root[data-style="flat"] .btn-danger-solid { --flat-cut: var(--danger); }
 :root[data-style="flat"] .mask-switch[aria-pressed="true"] { background: #f97316 !important; border-color: #ea580c !important; color: #fff !important; }
 :root[data-style="flat"] .glow-meter { height: 11px; border-radius: 6px; box-shadow: none !important; }
 :root[data-style="flat"] .glow-meter-fill:not(.danger,.warn) {
@@ -467,7 +502,7 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   --pearl: rgba(250,251,255,.92); --rule: rgba(60,60,67,.09); --border: rgba(60,60,67,.12);
   --ink: #1d1d1f; --ink-muted: #6e6e73; --accent: #007aff; --apple-lens: rgba(0,122,255,.09); --tint: rgba(0,122,255,.11);
   --live: #1d9e34; --live-bg: rgba(52,199,89,.15); --warn: #c96e00; --warn-bg: rgba(255,149,0,.15); --danger: #d70015; --danger-bg: rgba(255,59,48,.13);
-  --button: #007aff; --button-edge: #0066d6; --button-ink: #ffffff;
+  --button: #0066dc; --button-edge: #0055ba; --button-ink: #ffffff;
   --sky: #007aff; --sky-wash: rgba(0,122,255,.1); --dusk: #5856d6; --dusk-wash: rgba(88,86,214,.1);
   --bill-bg: rgba(0,122,255,.07); --bill-border: rgba(0,122,255,.18); --bill-ink: #004799;
   --room-art: url('../img/themes/apple/hero.webp');
@@ -479,7 +514,7 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   --pearl: rgba(34,34,40,.86); --rule: rgba(255,255,255,.09); --border: rgba(255,255,255,.12);
   --ink: #f5f5f7; --ink-muted: #98989d; --accent: #0a84ff; --apple-lens: rgba(10,132,255,.16); --tint: rgba(10,132,255,.2);
   --live: #30d158; --live-bg: rgba(48,209,88,.18); --warn: #ff9f0a; --warn-bg: rgba(255,159,10,.18); --danger: #ff453a; --danger-bg: rgba(255,69,58,.2);
-  --button: #0a84ff; --button-edge: #409cff; --button-ink: #ffffff;
+  --button: #0066dc; --button-edge: #3592ff; --button-ink: #ffffff;
   --sky: #64d2ff; --sky-wash: rgba(100,210,255,.15); --dusk: #bf5af2; --dusk-wash: rgba(191,90,242,.16);
   --bill-bg: rgba(10,132,255,.14); --bill-border: rgba(10,132,255,.28); --bill-ink: #8cc8ff;
   --room-base: #14161f; --room-text: #f5f5f7; --room-muted: #a1a1aa; --room-track: rgba(255,255,255,.14); --room-selector: rgba(44,44,48,.88);
@@ -533,7 +568,7 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   --bg: #f3f1ff; --panel: rgba(255,255,255,.86); --stripe: #f8f6ff; --sub: rgba(124,58,237,.08);
   --pearl: #faf8ff; --rule: rgba(124,58,237,.12); --border: rgba(124,58,237,.16);
   --ink: #1e1638; --ink-muted: #655b87; --accent: #7c3aed; --au-orb: #8b5cf6; --au-spark: #ec4899; --au-lens: rgba(139,92,246,.14); --tint: rgba(124,58,237,.12);
-  --live: #0d9488; --live-bg: rgba(20,184,166,.15); --warn: #d97706; --warn-bg: rgba(245,158,11,.15); --danger: #e11d48; --danger-bg: rgba(225,29,72,.13);
+  --live: #0d9488; --live-bg: rgba(20,184,166,.15); --warn: #b45309; --warn-bg: rgba(245,158,11,.15); --danger: #e11d48; --danger-bg: rgba(225,29,72,.13);
   --button: #7c3aed; --button-edge: #ec4899; --button-ink: #ffffff;
   --sky: #0891b2; --sky-wash: rgba(6,182,212,.12); --dusk: #db2777; --dusk-wash: rgba(236,72,153,.11);
   --bill-bg: rgba(124,58,237,.08); --bill-border: rgba(236,72,153,.24); --bill-ink: #5b21b6;
@@ -546,7 +581,7 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   --pearl: #161833; --rule: rgba(167,139,250,.14); --border: rgba(167,139,250,.2);
   --ink: #f4f1ff; --ink-muted: #9d96c2; --accent: #a855f7; --au-orb: #a855f7; --au-spark: #f472b6; --au-lens: rgba(236,72,153,.18); --tint: rgba(168,85,247,.2);
   --live: #2dd4bf; --live-bg: rgba(45,212,191,.16); --warn: #fbbf24; --warn-bg: rgba(251,191,36,.16); --danger: #fb7185; --danger-bg: rgba(251,113,133,.18);
-  --button: #8b5cf6; --button-edge: #ec4899; --button-ink: #ffffff;
+  --button: #7c3aed; --button-edge: #db2777; --button-ink: #ffffff;
   --sky: #22d3ee; --sky-wash: rgba(34,211,238,.15); --dusk: #f472b6; --dusk-wash: rgba(244,114,182,.15);
   --bill-bg: rgba(139,92,246,.15); --bill-border: rgba(236,72,153,.32); --bill-ink: #e9d5ff;
   --room-base: #0c0d21; --room-text: #f5f3ff; --room-muted: #b4add6; --room-track: rgba(167,139,250,.22); --room-selector: rgba(26,24,56,.88);
@@ -717,6 +752,163 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   :root[data-style="inkgold"] .inst-card:hover { border-color: var(--gold-line); box-shadow: 0 8px 26px rgba(212,175,55,.14), inset 0 0 0 1px rgba(212,175,55,.22); }
 }
 
+/* ==========================================================================
+   THEME 8: 翠竹林风 (BOTANICAL) — Nordic Sage & Kyoto Jade Bamboo Editorial
+   ========================================================================== */
+:root[data-style="botanical"] {
+  --r-card: 16px; --r-ctrl: 10px; --r-tag: 999px; --bw: 1px;
+  --bg: #f1f5f1; --panel: #fcfdfb; --stripe: #f5f9f6; --sub: #e6efe8; --pearl: #f8fbf8; --rule: #d3e2d7; --border: #c5d9cb;
+  --ink: #152b1f; --ink-muted: #4f6b5b; --accent: #226646; --bot-line: #2d6a4f; --bot-leaf: #40916c; --bot-tint: rgba(45,106,79,.11); --bot-lens: rgba(82,183,136,.12); --tint: #dff0e5;
+  --live: #1b7a4b; --live-bg: #dcf4e7; --warn: #a65d17; --warn-bg: #faeedc; --danger: #b8333a; --danger-bg: #fbe7e8;
+  --button: #1b4332; --button-edge: #2d6a4f; --button-ink: #f4fbf6;
+  --sky: #1e6b7b; --sky-wash: #e1f2f5; --dusk: #8a5634; --dusk-wash: #f5ebe3;
+  --bill-bg: #ebf4ee; --bill-border: #b6d2bf; --bill-ink: #164430;
+  --room-art: url('../img/themes/botanical/hero.webp');
+  --room-base: #0c1912; --room-text: #eff8f2; --room-muted: #9dc0ab; --room-track: #203b2c; --room-selector: rgba(18,36,26,.88);
+  --shadow: 0 6px 24px rgba(18,45,30,.06), inset 0 1px 0 rgba(255,255,255,.8); --focus: #2d6a4f;
+}
+:root[data-style="botanical"][data-theme="dark"] {
+  --bg: #09120d; --panel: #101d16; --stripe: #14241c; --sub: #1a2e23; --pearl: #13221a; --rule: #213a2c; --border: #2a4938;
+  --ink: #ebf6ef; --ink-muted: #8cb09b; --accent: #52b788; --bot-line: #52b788; --bot-leaf: #74c69d; --bot-tint: rgba(82,183,136,.15); --bot-lens: rgba(82,183,136,.15); --tint: #183626;
+  --live: #52b788; --live-bg: #112e20; --warn: #e09f6d; --warn-bg: #312314; --danger: #ef747b; --danger-bg: #36171a;
+  --button: #40916c; --button-edge: #74c69d; --button-ink: #07140d;
+  --sky: #6bc4d6; --sky-wash: #122d33; --dusk: #e09f6d; --dusk-wash: #2e2016;
+  --bill-bg: #152a1f; --bill-border: #2e5942; --bill-ink: #b7e4c7;
+  --room-base: #0a1610; --room-text: #eff8f2; --room-muted: #98bc9f; --room-track: #1f3b2c; --room-selector: rgba(16,33,24,.9);
+  --shadow: 0 12px 34px rgba(0,0,0,.52), inset 0 1px 0 rgba(149,213,178,.08); --focus: #52b788;
+}
+:root[data-style="botanical"] h1, :root[data-style="botanical"] .usage-number strong, :root[data-style="botanical"] .identity span {
+  font-family: "Songti SC", "Noto Serif SC", Georgia, "PingFang SC", serif;
+}
+:root[data-style="botanical"] .app-root {
+  background-color: transparent;
+  background-image: radial-gradient(ellipse 65% 42% at 15% 0%, rgba(82,183,136,.09), transparent 70%), radial-gradient(ellipse 50% 38% at 88% 15%, rgba(201,123,75,.06), transparent 68%);
+}
+:root[data-style="botanical"] .topbar { background: color-mix(in srgb,var(--panel) 88%,transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+:root[data-style="botanical"] .primary button { border-radius: 999px; }
+:root[data-style="botanical"] .primary [aria-current], :root[data-style="botanical"] .mobile-dock [aria-current] {
+  background: var(--tint); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--bot-line) 42%,transparent);
+}
+:root[data-style="botanical"] :is(.bento-card:not(.summary-pair .bento-card), .summary-pair, .inst-card, .modal-box, .palette-box, .auth-showcase, .style-popover) {
+  background-image: radial-gradient(320px circle at var(--mx,-300px) var(--my,-300px), var(--bot-lens), transparent 70%);
+}
+:root[data-style="botanical"] .btn.btn-primary, :root[data-style="botanical"] .btn.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, var(--button), var(--button-edge)); color: var(--button-ink); border-color: transparent; font-weight: 650;
+  box-shadow: 0 3px 12px rgba(27,67,50,.24);
+}
+:root[data-style="botanical"] .glow-meter { height: 8px; border-radius: 999px; }
+:root[data-style="botanical"] .glow-meter-fill:not(.danger,.warn) { background: linear-gradient(90deg, #2d6a4f, #52b788, #95d5b2) !important; }
+:root[data-style="botanical"] .switch input:checked + .switch-track { background: #2d6a4f; }
+@media (hover: hover) {
+  :root[data-style="botanical"] .inst-card:hover { border-color: var(--bot-line); box-shadow: 0 8px 24px rgba(45,106,79,.12); }
+}
+
+/* ==========================================================================
+   THEME 9: 深海潮汐 (OCEANIC) — Abyssal Sonar Glass & Coral Buoy Telemetry
+   ========================================================================== */
+:root[data-style="oceanic"] {
+  --r-card: 14px; --r-ctrl: 9px; --r-tag: 999px; --bw: 1px;
+  --bg: #ecf5fa; --panel: #f7fcff; --stripe: #eff8fd; --sub: #dff0f9; --pearl: #f3fafe; --rule: #c6e0ef; --border: #b3d5ea;
+  --ink: #082336; --ink-muted: #456880; --accent: #0369a1; --oc-ring: #0ea5e9; --oc-coral: #f43f5e; --oc-tint: rgba(14,165,233,.11); --oc-lens: rgba(14,165,233,.13); --tint: #d5eefc;
+  --live: #0d8a72; --live-bg: #d4f4ec; --warn: #b45d09; --warn-bg: #fef0d5; --danger: #d42b52; --danger-bg: #ffe2ea;
+  --button: #0369a1; --button-edge: #0284c7; --button-ink: #ffffff;
+  --sky: #0284c7; --sky-wash: #daf1fd; --dusk: #e11d48; --dusk-wash: #ffe4eb;
+  --bill-bg: #e1f3fc; --bill-border: #9fd3ef; --bill-ink: #074469;
+  --room-art: url('../img/themes/oceanic/hero.webp');
+  --room-base: #04101d; --room-text: #eaf8ff; --room-muted: #8cb7d1; --room-track: #122e47; --room-selector: rgba(8,27,46,.88);
+  --shadow: 0 6px 24px rgba(3,56,92,.07), inset 0 1px 0 rgba(255,255,255,.85); --focus: #0ea5e9;
+}
+:root[data-style="oceanic"][data-theme="dark"] {
+  --bg: #040d17; --panel: #081728; --stripe: #0c1f35; --sub: #102944; --pearl: #0b1c30; --rule: #163454; --border: #1d436b;
+  --ink: #e8f7ff; --ink-muted: #7da5c4; --accent: #22d3ee; --oc-ring: #22d3ee; --oc-coral: #fb7185; --oc-tint: rgba(34,211,238,.16); --oc-lens: rgba(34,211,238,.17); --tint: #0b3352;
+  --live: #2dd4bf; --live-bg: #083333; --warn: #fbbf24; --warn-bg: #36280a; --danger: #fb7185; --danger-bg: #3d1222;
+  --button: #06b6d4; --button-edge: #22d3ee; --button-ink: #031521;
+  --sky: #38bdf8; --sky-wash: #0a2d47; --dusk: #fb7185; --dusk-wash: #381122;
+  --bill-bg: #0b243d; --bill-border: #1b507d; --bill-ink: #7cecff;
+  --room-base: #040f1c; --room-text: #ecf9ff; --room-muted: #8ab4d1; --room-track: #143250; --room-selector: rgba(8,26,44,.9);
+  --shadow: 0 12px 36px rgba(0,8,20,.58), inset 0 1px 0 rgba(34,211,238,.09); --focus: #22d3ee;
+}
+@keyframes oceanWave { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }
+:root[data-style="oceanic"] body, :root[data-style="oceanic"] button, :root[data-style="oceanic"] input, :root[data-style="oceanic"] select, :root[data-style="oceanic"] textarea {
+  font-family: "Avenir Next", "SF Pro Display", "PingFang SC", system-ui, sans-serif;
+}
+:root[data-style="oceanic"] .app-root {
+  background-color: transparent;
+  background-image: radial-gradient(ellipse 68% 44% at 85% 4%, rgba(34,211,238,.11), transparent 68%), radial-gradient(ellipse 52% 40% at 10% 92%, rgba(251,113,133,.07), transparent 68%);
+}
+:root[data-style="oceanic"] .topbar { background: color-mix(in srgb,var(--panel) 84%,transparent); backdrop-filter: saturate(170%) blur(18px); -webkit-backdrop-filter: saturate(170%) blur(18px); }
+:root[data-style="oceanic"] .primary button { border-radius: 999px; }
+:root[data-style="oceanic"] .primary [aria-current], :root[data-style="oceanic"] .mobile-dock [aria-current] {
+  background: var(--tint); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--oc-ring) 46%,transparent);
+}
+:root[data-style="oceanic"] :is(.bento-card:not(.summary-pair .bento-card), .summary-pair, .inst-card, .modal-box, .palette-box, .auth-showcase, .style-popover) {
+  background-image: radial-gradient(330px circle at var(--mx,-300px) var(--my,-300px), var(--oc-lens), transparent 70%);
+}
+:root[data-style="oceanic"] .btn.btn-primary, :root[data-style="oceanic"] .btn.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(120deg, var(--button), var(--oc-ring)); color: var(--button-ink); border-color: transparent; font-weight: 700;
+  box-shadow: 0 4px 15px rgba(6,182,212,.28);
+}
+:root[data-style="oceanic"] .glow-meter { height: 9px; border-radius: 999px; }
+:root[data-style="oceanic"] .glow-meter-fill:not(.danger,.warn) {
+  background: linear-gradient(90deg, #0284c7, #22d3ee, #38bdf8, #0284c7) !important;
+  background-size: 200% 100%; animation: oceanWave 4.2s linear infinite;
+}
+:root[data-style="oceanic"] .switch input:checked + .switch-track { background: linear-gradient(90deg, #0284c7, #06b6d4); }
+@media (hover: hover) {
+  :root[data-style="oceanic"] .inst-card:hover { border-color: var(--oc-ring); box-shadow: 0 8px 26px rgba(14,165,233,.16); }
+}
+
+/* ==========================================================================
+   THEME 10: 樱雾和纸 (SAKURA) — Kyoto Washi Paper, Moonlit Blossom & Gold Foil
+   ========================================================================== */
+:root[data-style="sakura"] {
+  --r-card: 16px; --r-ctrl: 10px; --r-tag: 999px; --bw: 1px;
+  --bg: #fcf6f8; --panel: #fffdfd; --stripe: #fdf7f9; --sub: #f6e8ee; --pearl: #fffafb; --rule: #ebd6df; --border: #e2c5d2;
+  --ink: #2b1a23; --ink-muted: #765768; --accent: #c83765; --sak-blossom: #d64571; --sak-gold: #c99434; --sak-tint: rgba(214,69,113,.1); --sak-lens: rgba(244,114,182,.13); --tint: #fbe6ee;
+  --live: #1f7a58; --live-bg: #dff4ec; --warn: #a66316; --warn-bg: #faeed9; --danger: #c42848; --danger-bg: #fde3e8;
+  --button: #c83765; --button-edge: #e15b84; --button-ink: #ffffff;
+  --sky: #4f46e5; --sky-wash: #ebeafe; --dusk: #b47824; --dusk-wash: #faf0dd;
+  --bill-bg: #faeef3; --bill-border: #dfb8c9; --bill-ink: #7d1d3d;
+  --room-art: url('../img/themes/sakura/hero.webp');
+  --room-base: #160e1a; --room-text: #fdf2f6; --room-muted: #c6a8ba; --room-track: #34213b; --room-selector: rgba(34,21,40,.88);
+  --shadow: 0 6px 24px rgba(84,26,52,.06), inset 0 1px 0 rgba(255,255,255,.85); --focus: #d64571;
+}
+:root[data-style="sakura"][data-theme="dark"] {
+  --bg: #110b14; --panel: #1b1220; --stripe: #221728; --sub: #2b1d33; --pearl: #1f1525; --rule: #382542; --border: #483054;
+  --ink: #fdf0f5; --ink-muted: #b898ae; --accent: #f472b6; --sak-blossom: #f472b6; --sak-gold: #e6b86a; --sak-tint: rgba(244,114,182,.16); --sak-lens: rgba(244,114,182,.17); --tint: #391c34;
+  --live: #4ad4a3; --live-bg: #123329; --warn: #e6b86a; --warn-bg: #362913; --danger: #fb7185; --danger-bg: #3e1422;
+  --button: #ec4899; --button-edge: #f472b6; --button-ink: #1b0a14;
+  --sky: #a5b4fc; --sky-wash: #1f1f44; --dusk: #e6b86a; --dusk-wash: #332713;
+  --bill-bg: #291830; --bill-border: #613966; --bill-ink: #fbcfe8;
+  --room-base: #140d18; --room-text: #fdf2f6; --room-muted: #c4a4b8; --room-track: #35223d; --room-selector: rgba(34,21,40,.9);
+  --shadow: 0 12px 36px rgba(8,2,12,.56), inset 0 1px 0 rgba(244,114,182,.1); --focus: #f472b6;
+}
+:root[data-style="sakura"] h1, :root[data-style="sakura"] .usage-number strong, :root[data-style="sakura"] .identity span {
+  font-family: "Songti SC", "Hiragino Mincho ProN", "Noto Serif SC", Georgia, "PingFang SC", serif;
+}
+:root[data-style="sakura"] .app-root {
+  background-color: transparent;
+  background-image: radial-gradient(ellipse 64% 44% at 14% 4%, rgba(244,114,182,.10), transparent 68%), radial-gradient(ellipse 48% 36% at 88% 12%, rgba(230,184,106,.08), transparent 68%);
+}
+:root[data-style="sakura"] .topbar { background: color-mix(in srgb,var(--panel) 86%,transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+:root[data-style="sakura"] .primary button { border-radius: 999px; }
+:root[data-style="sakura"] .primary [aria-current], :root[data-style="sakura"] .mobile-dock [aria-current] {
+  background: var(--tint); color: var(--accent); box-shadow: inset 0 -2px 0 var(--sak-blossom);
+}
+:root[data-style="sakura"] :is(.bento-card:not(.summary-pair .bento-card), .summary-pair, .inst-card, .modal-box, .palette-box, .auth-showcase, .style-popover) {
+  background-image: radial-gradient(330px circle at var(--mx,-300px) var(--my,-300px), var(--sak-lens), transparent 70%);
+}
+:root[data-style="sakura"] .btn.btn-primary, :root[data-style="sakura"] .btn.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(125deg, var(--button), var(--button-edge)); color: var(--button-ink); border-color: transparent; font-weight: 650;
+  box-shadow: 0 4px 14px rgba(214,69,113,.28);
+}
+:root[data-style="sakura"] .glow-meter { height: 8px; border-radius: 999px; }
+:root[data-style="sakura"] .glow-meter-fill:not(.danger,.warn) { background: linear-gradient(90deg, #d64571, #f472b6, #e6b86a) !important; }
+:root[data-style="sakura"] .switch input:checked + .switch-track { background: linear-gradient(90deg, #c83765, #f472b6); }
+@media (hover: hover) {
+  :root[data-style="sakura"] .inst-card:hover { border-color: var(--sak-blossom); box-shadow: 0 8px 24px rgba(214,69,113,.14); }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   :root[data-style="apple"] { --panel: #ffffff; --stripe: #f5f5f7; }
   :root[data-style="apple"][data-theme="dark"] { --panel: #1c1c1e; --stripe: #242426; }
@@ -740,7 +932,8 @@ details.pool-detail[open] > summary::before { transform: rotate(90deg); }
   :root[data-style="cyber"] .glow-meter-fill,
   :root[data-style="cyber"] .btn.btn-primary:hover,
   :root[data-style="inkgold"] .btn.btn-primary,
-  :root[data-style="inkgold"] .glow-meter-fill {
+  :root[data-style="inkgold"] .glow-meter-fill,
+  :root[data-style="oceanic"] .glow-meter-fill {
     animation: none !important;
   }
   canvas.theme-fx-canvas { display: none !important; }

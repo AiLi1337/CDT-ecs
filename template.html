@@ -82,7 +82,7 @@
           </div>
           <div class="stack" style="gap:10px;margin-top:22px;padding-top:16px;border-top:1px solid var(--border)">
             <div class="row-between">
-              <span class="text-xs text-muted">界面风格（8 套）</span>
+              <span class="text-xs text-muted">界面风格（11 套）</span>
               <button type="button" class="btn btn-xs" @click="cycleTheme"><sticker :name="themeMode==='system'?'system':isDark?'moon':'sun'"></sticker>
                 {{ themeMode === 'dark' ? '深色' : themeMode === 'light' ? '浅色' : '跟随系统' }}
               </button>
@@ -123,7 +123,7 @@
             </button>
             <div v-if="styleMenuOpen" class="style-popover" role="dialog" aria-label="选择界面风格" data-share-safe @click.stop>
               <div class="style-popover-head">
-                <span>界面主题工坊（8 套独立风格）</span>
+                <span>界面主题工坊（11 套独立风格）</span>
                 <span>{{ currentThemeMeta.name }}</span>
               </div>
               <div class="style-popover-list">
@@ -250,18 +250,34 @@
                 <option value="keepalive">单机保活</option>
                 <option value="shift">联合换班</option>
                 <option value="balance">流量均衡</option>
+                <option value="budget">预算接力</option>
                 <option value="failover">主备与时长</option>
               </select>
               <div v-if="activeTab==='instances'" class="seg-group" aria-label="视图切换">
                 <button type="button" class="seg-btn" :class="{active:instanceViewMode==='table'}" data-share-safe @click="setInstanceViewMode('table')">列表</button>
                 <button type="button" class="seg-btn" :class="{active:instanceViewMode==='cards'}" data-share-safe @click="setInstanceViewMode('cards')">卡片</button>
               </div>
-              <button v-if="activeTab==='instances'" class="btn" @click="showTasks"><sticker name="logs"></sticker>创建记录</button>
+              <button v-if="activeTab==='instances'" class="btn btn-sm" @click="exportSSHConfig(false)" title="导出当前筛选实例为标准 SSH Config"><sticker name="download"></sticker>导 SSH</button>
+              <button v-if="activeTab==='instances'" class="btn btn-sm" @click="showTasks"><sticker name="logs"></sticker>创建记录</button>
               <template v-else>
                 <button class="btn btn-sm" :disabled="syncingAll" @click="syncAllInstances"><sticker name="sync"></sticker>{{syncingAll?'同步中':'同步实例'}}</button>
                 <button class="btn btn-sm btn-primary" @click="openCreateModal"><sticker name="add"></sticker>创建实例</button>
               </template>
             </div>
+          </div>
+          <div v-if="activeTab==='instances' && selectedInstanceIds.length" class="batch-bar sub-glass">
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <strong class="text-sm">已选中 {{ selectedInstanceIds.length }} 台实例</strong>
+              <button class="btn btn-xs btn-primary" :disabled="batchBusy" @click="runBatchAction('start')"><sticker name="power"></sticker>批量开机</button>
+              <button class="btn btn-xs" :disabled="batchBusy" @click="runBatchAction('stop', { shutdownMode: 'StopCharging' })"><sticker name="stop"></sticker>批量省钱停机</button>
+              <button class="btn btn-xs" :disabled="batchBusy" @click="runBatchAction('reboot')"><sticker name="sync"></sticker>批量重启</button>
+              <button class="btn btn-xs" :disabled="batchBusy" @click="runBatchAction('set_stop_mode', { preferredStopMode: 'StopCharging' })"><sticker name="cost"></sticker>设为省钱停机</button>
+              <button class="btn btn-xs" :disabled="batchBusy" @click="runBatchAction('set_maintenance', { minutes: 120 })"><sticker name="protect"></sticker>维护 2h</button>
+              <button class="btn btn-xs" :disabled="batchBusy" @click="runBatchAction('set_maintenance', { minutes: 0 })">解除维护</button>
+              <button class="btn btn-xs" @click="exportSSHConfig(true)"><sticker name="download"></sticker>导出 SSH</button>
+              <button class="btn btn-xs" @click="exportInstancesCSV(true)">导出 CSV</button>
+            </div>
+            <button class="btn btn-ghost btn-xs" @click="clearInstanceSelection"><sticker name="close"></sticker>取消选择</button>
           </div>
           <div v-if="!visibleInstances.length" class="empty-box">暂无匹配的实例
             <button class="btn" v-if="instanceSearch||instanceFilter!=='all'||instanceOwnerFilter!=='all'||poolKey" @click="instanceSearch='';instanceFilter='all';instanceOwnerFilter='all';poolKey=''"><sticker name="close"></sticker>清除筛选</button>
@@ -270,6 +286,7 @@
             <article v-for="(i,index) in visibleInstances" :key="'card-'+i.id" class="inst-card" :class="{dragging:draggingInstId===i.id}" :draggable="canDragInstances" @dragstart="onInstanceDragStart(i)" @dragover.prevent @drop="onInstanceDrop(i)">
               <div class="row-between">
                 <div class="row" style="gap:6px;min-width:0">
+                  <input type="checkbox" :checked="selectedInstanceIds.includes(i.id)" @change="toggleSelectInstance(i.id)" aria-label="勾选实例">
                   <span v-if="canDragInstances" class="drag-grip" title="拖拽调整排序">⋮⋮</span>
                   <button class="name" data-share-safe @click="openInstanceDrawer(i)" style="font-weight:700">
                     <mosaic v-if="protectedName(i)" :seed="index" label="实例标识已打码"></mosaic>
@@ -321,14 +338,15 @@
           </div>
           <div v-else class="fleet-grid" role="table" aria-label="实例流量与带宽">
             <div class="fleet-row fleet-head" role="row">
-              <span role="columnheader">实例名称</span><span role="columnheader">地域</span><span role="columnheader">状态</span>
+              <span role="columnheader" class="row" style="gap:6px"><input v-if="activeTab==='instances'" type="checkbox" :checked="allVisibleSelected" @change="toggleSelectAllVisible" aria-label="全选实例">实例名称</span><span role="columnheader">地域</span><span role="columnheader">状态</span>
               <span role="columnheader">公网 IP</span><span role="columnheader">带宽上限</span><span role="columnheader">本月出站</span><span role="columnheader">流量池用量 / 额度</span><span role="columnheader">操作</span>
             </div>
             <div class="fleet-row" :class="{dragging:draggingInstId===i.id}" role="row" v-for="(i,index) in visibleInstances" :key="i.id" :draggable="activeTab==='instances' && canDragInstances" @dragstart="activeTab==='instances' && onInstanceDragStart(i)" @dragover.prevent @drop="activeTab==='instances' && onInstanceDrop(i)">
               <div class="server-cell" role="cell">
+                <input v-if="activeTab==='instances'" type="checkbox" :checked="selectedInstanceIds.includes(i.id)" @change="toggleSelectInstance(i.id)" aria-label="勾选实例">
                 <span v-if="activeTab==='instances' && canDragInstances" class="drag-grip" title="拖拽调整顺序">⋮⋮</span>
                 <span class="ordinal">{{String(index+1).padStart(2,'0')}}</span>
-                <div style="min-width:0">
+                <div style="min-width:0;flex:1">
                   <button class="name" data-share-safe @click="openInstanceDrawer(i)">
                     <mosaic v-if="protectedName(i)" :seed="index" label="实例标识已打码"></mosaic>
                     <span v-else class="instance-caption">{{i.instanceName||i.instanceId}}</span>
@@ -403,30 +421,39 @@
         <section v-if="rotationSubView==='all' || rotationSubView==='groups'" class="bento-card bento-enter">
           <div class="card-head bordered">
             <div>
-              <h2 class="card-title"><sticker name="rotation"></sticker>联合换班与流量均衡</h2>
-              <p class="card-sub">支持按日 0–24h 时刻表、按月 1–31 日轮值（含空档停机与运行窗口）、整点流量均衡（支持只停不拉）及主备切换</p>
+              <h2 class="card-title"><sticker name="rotation"></sticker>联合换班、流量均衡与月费预算接力</h2>
+              <p class="card-sub">支持一键向导配轮换（绝不改动既有编排组）、国际站 0.5 USD 参考线预算接力、CDT 流量池均衡、定时排班与周期性业务探活</p>
             </div>
             <div class="filter-wrap">
+              <button class="btn btn-primary btn-sm" @click="openRotationWizard('intl_budget_05')"><sticker name="star"></sticker>一键配置轮换</button>
+              <button class="btn btn-sm" @click="openRotationModal(null, 'budget')"><sticker name="cost"></sticker>新建预算接力</button>
               <button class="btn btn-sm" @click="openRotationModal(null, 'balance')"><sticker name="balance"></sticker>新建流量均衡</button>
-              <button class="btn btn-primary btn-sm" @click="openRotationModal(null, 'shift')"><sticker name="add"></sticker>新建联合换班</button>
+              <button class="btn btn-sm" @click="openRotationModal(null, 'shift')"><sticker name="add"></sticker>新建联合换班</button>
             </div>
           </div>
           <div class="card-body">
             <div v-if="!rotationGroups.length" class="empty-box">
               <div class="fw-600">尚未创建多实例编排组</div>
-              <p class="text-sm text-muted" style="max-width:46ch;margin:0">将多台阿里云 ECS 编入联合换班或流量均衡池，按时刻表、月度日历或流量差值自动切换值班节点与绑定域名解析。</p>
-              <button class="btn btn-primary btn-sm" @click="openRotationModal()"><sticker name="add"></sticker>创建第一个编排组</button>
+              <p class="text-sm text-muted" style="max-width:52ch;margin:0">通过「一键配置轮换」30 秒挑选参轮服务器，自动完成多号月费预算控费接力（支持国际站 0.5 USD 参考线）、CDT 流量池均衡或定时换班，自动同步共享域名。</p>
+              <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:center">
+                <button class="btn btn-primary btn-sm" @click="openRotationWizard('intl_budget_05')"><sticker name="star"></sticker>一键配置轮换（推荐）</button>
+                <button class="btn btn-sm" @click="openRotationModal()"><sticker name="add"></sticker>高级手动创建</button>
+              </div>
             </div>
             <div v-else class="instance-bento-grid">
               <article v-for="(rg,ri) in rotationGroups" :key="rg.id" class="bento-card node-card" style="cursor:default">
                 <div class="row-between">
-                  <div style="min-width:0">
+                  <div style="min-width:0;flex:1">
                     <div class="fw-700" style="font-size:15.5px"><mosaic v-if="privacy" :seed="ri+10" label="隐私内容已打码"></mosaic><template v-else>{{ rg.name }}</template></div>
                     <div class="filter-wrap" style="margin-top:6px;gap:6px">
                       <span class="tag tag-signal">{{privacy&&privateText(rg.mode)?'编排':rotationModeLabel(rg.mode)}}</span>
                       <span v-if="rg.mode==='shift'" class="tag tag-muted">{{ (rg.cycle||rg.plan?.cycle)==='month' ? '一月一轮' : '按日排班' }}</span>
-                      <span class="tag" :class="rg.enabled ? (rg.phase==='gap'||rg.phase==='window_off'?'tag-warn':'tag-live') : 'tag-muted'">
-                        {{ !rg.enabled ? '已暂停' : (rg.plan?.simulate||config.dry_run ? '模拟中' : rg.phase==='gap' ? '空档全组停机' : rg.phase==='window_off' ? '窗口外待机' : '自动编排中') }}
+                      <span v-if="rg.mode==='budget'" class="tag tag-muted">{{ rg.plan?.budgetStrategy==='equalize' ? '费用均摊' : '接力控费' }}</span>
+                      <span class="tag" :class="rg.enabled ? (rg.phase==='budget_exhausted'?'tag-cutoff':rg.phase==='gap'||rg.phase==='window_off'?'tag-warn':'tag-live') : 'tag-muted'">
+                        {{ !rg.enabled ? '已暂停' : (rg.plan?.simulate||config.dry_run ? '模拟中' : rg.phase==='budget_exhausted' ? '全员达预算红线' : rg.phase==='gap' ? '空档全组停机' : rg.phase==='window_off' ? '窗口外待机' : '自动编排中') }}
+                      </span>
+                      <span v-if="rg.healthStatus" class="tag" :class="healthStateClass(rg.healthStatus)" :title="privacy ? null : (rg.healthStatus.lastError || '')">
+                        {{ healthStateLabel(rg.healthStatus) }}<template v-if="rg.healthStatus.state==='ok' && rg.healthStatus.latencyMs"> {{ rg.healthStatus.latencyMs }}ms</template><template v-else-if="rg.healthStatus.consecutiveFail"> {{ rg.healthStatus.consecutiveFail }}/{{ rg.healthStatus.failThreshold }}</template>
                       </span>
                       <span v-for="(dom,di) in (rg.boundDomains?.length ? rg.boundDomains : (rg.domainRecord ? [rg.domainRecord] : []))" :key="dom" class="tag tag-spot mono">
                         <mosaic v-if="privacy" :seed="ri+di+4" label="隐私内容已打码"></mosaic><template v-else>{{ dom }}</template>
@@ -437,34 +464,79 @@
                 <div class="text-xs text-muted stack" style="gap:4px">
                   <small v-if="rg.preview && (rg.plan?.simulate||config.dry_run)">模拟 · <mosaic v-if="privacy" :seed="ri+12" label="隐私内容已打码"></mosaic><template v-else>{{rg.preview}}</template></small>
                   <div class="filter-wrap" style="justify-content:space-between">
-                    <span v-if="rg.mode==='runtime'">运行时长相差 {{rg.shiftHours}} 小时时优先切换至运行较少的节点</span>
+                    <span v-if="rg.mode==='budget'">单号红线 <strong class="mono"><mosaic v-if="privacy" :seed="ri+14" label="预算红线已打码"></mosaic><template v-else>{{ formatMoneyPrecise(rg.plan?.budgetLimit, rg.poolSummary?.budgetCurrency || rg.plan?.budgetCurrency || 'USD') }}</template></strong> · {{ rg.plan?.budgetIncludeUnposted!==false ? '含估算在途' : '仅按已出账' }} · 全员达额{{ rg.plan?.budgetExhaustedAction==='keep_lowest' ? '保业务运行' : '停机保预算' }}</span>
+                    <span v-else-if="rg.mode==='runtime'">运行时长相差 {{rg.shiftHours}} 小时时优先切换至运行较少的节点</span>
                     <span v-else-if="rg.mode === 'shift' && (rg.cycle||rg.plan?.cycle)==='month'">按月 1–31 日排班<template v-if="rg.windowStart||rg.windowEnd"> · 每日窗口 {{rg.windowStart||'00:00'}}–{{rg.windowEnd||'24:00'}}</template></span>
                     <span v-else-if="rg.mode === 'shift' && (rg.members||[]).some(m=>m.startTime||m.endTime)">按 24 小时时刻表自动值守换班</span>
                     <span v-else-if="rg.mode === 'shift'">每 {{ rg.shiftHours }} 小时自动换班并停休备机</span>
-                    <span v-else-if="rg.mode === 'balance'">差值 ≥ {{ rg.balanceDiffGb }} GB 切向低用量节点<template v-if="rg.evalIntervalHours"> · 每 {{rg.evalIntervalHours}}h 整点评估</template></span>
+                    <span v-else-if="rg.mode === 'balance'">账号剩余流量领先 ≥ {{ rg.balanceDiffGb }} GB 切向余量更多节点<template v-if="rg.evalIntervalHours"> · 每 {{rg.evalIntervalHours}}h 整点评估</template></span>
                     <span v-else>按优先级维持主机在线，主机故障或超限自动切换</span>
                     <span v-if="rg.enabled && rg.nextSwitchAt && formatCountdown(rg.nextSwitchAt)" class="mono" style="color:var(--accent)">距下次切换 {{ formatCountdown(rg.nextSwitchAt) }}</span>
-                    <span v-else-if="rg.enabled && rg.mode==='balance' && rg.nextEvalAt && formatCountdown(rg.nextEvalAt)" class="mono" style="color:var(--accent)">距下次评估 {{ formatCountdown(rg.nextEvalAt) }}</span>
+                    <span v-else-if="rg.enabled && (rg.mode==='balance'||rg.mode==='budget') && rg.nextEvalAt && formatCountdown(rg.nextEvalAt)" class="mono" style="color:var(--accent)">距下次评估 {{ formatCountdown(rg.nextEvalAt) }}</span>
                   </div>
                   <div v-if="rotationTimelineSegments(rg).length" class="timeline-bar" title="排班时间占比预览">
                     <span v-for="(seg,si) in rotationTimelineSegments(rg)" :key="si" class="timeline-seg" :class="{gap:!seg.owner,alt:si%2===1}" :style="{width:seg.pct+'%'}"></span>
                   </div>
                 </div>
+                <div v-if="rg.poolSummary && (rg.poolSummary.trafficAvailable || rg.poolSummary.billingAvailable)" class="rot-pool-ribbon sub-glass">
+                  <div v-if="rg.poolSummary.trafficAvailable" class="rot-pool-metric">
+                    <div class="row-between text-xs">
+                      <span class="text-muted">全组去重流量池（{{ rg.poolSummary.trafficPoolCount }} 池）</span>
+                      <span v-if="rg.poolSummary.trafficDaysLeft != null" class="tag" :class="rg.poolSummary.coversMonthEndTraffic ? 'tag-live' : 'tag-warn'" style="padding:1px 6px;font-size:10.5px">
+                        {{ rg.poolSummary.coversMonthEndTraffic ? '可撑至月底' : ('预计约 ' + Math.max(0, Math.floor(rg.poolSummary.trafficDaysLeft)) + ' 天') }}
+                      </span>
+                    </div>
+                    <div class="mono fw-600 text-sm">剩 {{ formatGB(rg.poolSummary.totalTrafficRemainingGb) }} <small class="text-muted">/ {{ formatGB(rg.poolSummary.totalTrafficMaxGb) }}</small></div>
+                  </div>
+                  <div v-if="rg.poolSummary.billingAvailable" class="rot-pool-metric">
+                    <div class="row-between text-xs">
+                      <span class="text-muted">全组去重月账单（{{ rg.poolSummary.billingAccountCount }} 账号）<template v-if="rg.poolSummary.mixedCurrency"> · 已折算</template></span>
+                      <span v-if="rg.poolSummary.costDaysLeft != null" class="tag" :class="rg.poolSummary.coversMonthEndBudget ? 'tag-live' : 'tag-warn'" style="padding:1px 6px;font-size:10.5px">
+                        {{ rg.poolSummary.coversMonthEndBudget ? '预算够撑月底' : ('预计约 ' + Math.max(0, Math.floor(rg.poolSummary.costDaysLeft)) + ' 天') }}
+                      </span>
+                    </div>
+                    <div class="mono fw-600 text-sm">
+                      <mosaic v-if="privacy" :seed="ri+22" label="金额已打码"></mosaic>
+                      <template v-else>
+                        已花 {{ formatMoneyPrecise(rg.poolSummary.totalSpent, rg.poolSummary.budgetCurrency) }}<template v-if="rg.poolSummary.totalBudgetCap > 0"> <small class="text-muted">/ {{ formatMoneyPrecise(rg.poolSummary.totalBudgetCap, rg.poolSummary.budgetCurrency) }}</small></template>
+                        <small v-if="rg.poolSummary.totalRoundDown" class="text-muted"> · 抹零 {{ formatMoneyPrecise(rg.poolSummary.totalRoundDown, rg.poolSummary.budgetCurrency) }}</small>
+                      </template>
+                    </div>
+                  </div>
+                </div>
                 <div class="stack" style="gap:7px">
                   <div v-for="(m, idx) in rg.members" :key="m.id || m.accountId" class="row-between sub-glass" style="padding:9px 12px" :style="m.disabled ? 'opacity:.55' : ''">
-                    <div style="min-width:0">
+                    <div style="min-width:0;flex:1">
                       <div class="filter-wrap" style="gap:6px">
                         <span class="tag tag-muted mono">#{{ idx + 1 }}</span>
                         <strong class="text-sm"><mosaic v-if="protectedName(m)" :seed="idx" label="隐私内容已打码"></mosaic><template v-else>{{ m.instanceName || m.instanceId || ('实例 #' + m.accountId) }}</template></strong>
                         <span v-if="m.accountId === rg.activeAccountId" class="tag tag-live">值班中</span>
                         <span v-if="m.disabled" class="tag tag-muted">已停用</span>
+                        <span v-if="rg.mode==='budget' && m.budgetExhausted" class="tag tag-cutoff">已达红线 · 停休至下月1日</span>
                         <span v-if="rg.mode==='shift' && (rg.cycle||rg.plan?.cycle)==='month' && m.startDay" class="tag tag-muted mono">{{m.startDay}}–{{m.endDay}}日</span>
                         <span v-else-if="rg.mode==='shift' && (m.startTime||m.endTime)" class="tag tag-muted mono">{{m.startTime}}–{{m.endTime}}</span>
-                        <span v-if="rg.mode==='balance'" class="tag tag-muted">{{ m.offAction==='stop' ? '下班停机' : '下班保活' }}</span>
+                        <span v-if="rg.mode==='balance' || rg.mode==='budget'" class="tag tag-muted">{{ m.offAction==='stop' ? '下班停机' : '下班保活' }}</span>
+                        <span v-if="m.poolShared" class="tag tag-muted" title="多实例/多地域共享同一账号 CDT 流量池">共享池</span>
+                        <span v-if="rg.mode==='budget' && m.costShared" class="tag tag-warn" title="同阿里云主账号共享一份月账单">同号共享账单</span>
                       </div>
                       <div class="meta-inline" style="margin-top:3px">
                         <span class="mono"><mosaic v-if="privacy" :seed="idx+4" label="隐私内容已打码"></mosaic><template v-else>{{ m.publicIp || '无 IP' }}</template></span>
-                        <span class="mono">{{ formatGB(m.trafficUsed) }} / {{ formatGB(m.maxTraffic) }}</span>
+                        <span v-if="rg.mode==='budget'" class="mono">
+                          <mosaic v-if="privacy" :seed="idx+8" label="费用已打码"></mosaic>
+                          <template v-else-if="m.costAvailable">
+                            本月 <strong>{{ formatMoneyPrecise(m.accountSpent, m.costCurrency) }}</strong><template v-if="m.accountUnpostedEst > 0.0005"> (+估 {{ formatMoneyPrecise(m.accountUnpostedEst, m.costCurrency) }})</template><template v-if="m.accountRoundDown"> · 抹零 {{ formatMoneyPrecise(m.accountRoundDown, m.costCurrency) }}</template><template v-if="m.accountDaysLeft != null"> · 余约 {{ Math.max(0, Math.floor(m.accountDaysLeft)) }} 天</template>
+                          </template>
+                          <template v-else>账单待采集（点击刷新账单）</template>
+                        </span>
+                        <span class="mono" :title="m.instanceTrafficUsed != null ? ('本机出站 ' + formatGB(m.instanceTrafficUsed)) : ''">
+                          <template v-if="m.poolAvailable && m.poolTrafficMax > 0">
+                            账号剩余 <strong>{{ formatGB(m.poolRemaining) }}</strong> · 已用 {{ formatGB(m.poolTrafficUsed) }} / {{ formatGB(m.poolTrafficMax) }}
+                          </template>
+                          <template v-else-if="m.poolTrafficMax > 0 || m.maxTraffic > 0">
+                            流量待采集 · 额度 {{ formatGB(m.poolTrafficMax || m.maxTraffic) }}
+                          </template>
+                          <template v-else>{{ formatGB(m.trafficUsed) }} / {{ formatGB(m.maxTraffic) }}</template>
+                        </span>
                       </div>
                     </div>
                     <span class="tag" :class="statusBadgeClass(m.status)">{{ statusText(m.status) }}</span>
@@ -474,9 +546,14 @@
                   最近动作：<mosaic v-if="privacy" :seed="ri+1" label="隐私内容已打码"></mosaic><template v-else>{{ rg.lastSwitchNote }}</template>（{{ formatTime(rg.lastSwitchAt) }}）
                 </div>
                 <div class="row-between" style="padding-top:8px;border-top:1px solid var(--border);flex-wrap:wrap;gap:6px">
-                  <button class="btn btn-primary btn-xs" :disabled="busyIds['rot-' + rg.id]" @click="switchRotationNow(rg)"><sticker name="swap"></sticker>
-                    {{ busyIds['rot-' + rg.id] ? '执行中...' : (rg.mode === 'balance' ? '立即均衡' : '立即换班') }}
-                  </button>
+                  <div class="row" style="gap:6px;flex-wrap:wrap">
+                    <button class="btn btn-primary btn-xs" :disabled="busyIds['rot-' + rg.id]" @click="switchRotationNow(rg)"><sticker name="swap"></sticker>
+                      {{ busyIds['rot-' + rg.id] ? '执行中...' : (rg.mode === 'budget' ? '评估预算' : rg.mode === 'balance' ? '立即均衡' : '立即换班') }}
+                    </button>
+                    <button v-if="rg.mode==='budget'" class="btn btn-xs" :disabled="busyIds['rot-' + rg.id]" @click="switchRotationNow(rg, 'switch_rotation_group')">手动切机</button>
+                    <button v-if="rg.mode==='budget'" class="btn btn-xs" :disabled="refreshingBilling" @click="refreshAllBilling()"><sticker name="sync"></sticker>刷新账单</button>
+                    <button v-if="rg.plan?.healthCheck?.enabled" class="btn btn-xs" :disabled="busyIds['hc-' + rg.id]" @click="probeRotationHealthNow(rg)"><sticker name="protect"></sticker>{{ busyIds['hc-' + rg.id] ? '探测中...' : '立即探活' }}</button>
+                  </div>
                   <div class="row" style="gap:6px">
                     <button class="btn btn-xs" @click="openRotationModal(rg)"><sticker name="edit"></sticker>编辑</button>
                     <button class="btn btn-danger btn-xs" @click="deleteRotationGroup(rg)"><sticker name="remove"></sticker>删除</button>
@@ -565,8 +642,17 @@
                   <option v-for="rg in rotationGroups" :key="'dg-'+rg.id" :value="'group:'+rg.id">编排组 · {{ rg.name }} ({{ rotationModeLabel(rg.mode) }})</option>
                 </optgroup>
               </select>
+              <select class="select" style="width:auto;min-width:110px" v-model.number="dnsForm.ttl" aria-label="TTL">
+                <option v-if="config.Ddns?.provider==='cloudflare'" :value="1">TTL 自动</option>
+                <option :value="60">TTL 60s</option>
+                <option :value="120">TTL 120s</option>
+                <option :value="300">TTL 300s</option>
+                <option :value="600">TTL 600s</option>
+                <option :value="3600">TTL 3600s</option>
+              </select>
               <label v-if="config.Ddns?.provider==='cloudflare'" class="switch"><input type="checkbox" v-model="dnsForm.proxied"><span class="switch-track"></span><span>CF 代理</span></label>
-              <button class="btn btn-primary btn-sm" :disabled="dnsForm.busy" @click="saveDNSRecordForm"><sticker name="add"></sticker>{{ dnsForm.busy ? '保存中...' : '添加域名记录' }}</button>
+              <button class="btn btn-primary btn-sm" :disabled="dnsForm.busy" @click="saveDNSRecordForm"><sticker :name="dnsForm.id ? 'save' : 'add'"></sticker>{{ dnsForm.busy ? '保存中...' : (dnsForm.id ? '保存修改' : '添加域名记录') }}</button>
+              <button v-if="dnsForm.id" class="btn btn-sm" @click="cancelEditDNSRecord">取消</button>
             </div>
             <div v-if="!dnsRecords.length" class="empty-box" style="padding:24px">暂无显式绑定的独立域名记录</div>
             <div v-else class="table-scroll">
@@ -579,6 +665,7 @@
                       <mosaic v-if="privacy" :seed="ri+31" label="域名记录已打码"></mosaic>
                       <template v-else>{{ rec.record }}</template>
                       <span v-if="rec.proxied" class="tag tag-warn" style="margin-left:6px">Proxied</span>
+                      <span class="tag tag-muted" style="margin-left:6px">TTL {{ rec.ttl === 1 ? '自动' : ((rec.ttl || 120) + 's') }}</span>
                     </td>
                     <td>
                       <mosaic v-if="privacy" :seed="ri+33" label="绑定目标已打码"></mosaic>
@@ -608,6 +695,7 @@
                     </td>
                     <td style="text-align:right">
                       <div class="row" style="justify-content:flex-end;gap:6px">
+                        <button class="btn btn-xs" @click="editDNSRecord(rec)"><sticker name="edit"></sticker>编辑</button>
                         <button v-if="rec.targetKind" class="btn btn-xs" :disabled="busyIds['dns-'+rec.id]" @click="syncOneDNSRecord(rec)"><sticker name="sync"></sticker>立即同步</button>
                         <button class="btn btn-danger btn-xs" @click="removeDNSRecord(rec)"><sticker name="remove"></sticker>移除</button>
                       </div>
@@ -676,9 +764,12 @@
         </section>
         <div class="notice notice-warn" v-if="ownerConflicts">{{ownerConflicts}} 个主账号使用了多组密钥。首页账单已去重，请核对共享额度和重复实例。</div>
         <section class="bento-card account-book">
-          <div class="card-head">
+            <div class="card-head">
             <h2><sticker name="accounts"></sticker>云账号 <small>{{config.Accounts.length}} 组</small></h2>
-            <button class="btn btn-primary btn-sm" @click="openAccountModal()"><sticker name="add"></sticker>添加账号组</button>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button v-if="billingSummary.enabled" class="btn btn-sm" :disabled="refreshingBilling" @click="refreshAllBilling()"><sticker name="sync"></sticker>{{ refreshingBilling ? '刷新账单中...' : '刷新实时账单' }}</button>
+              <button class="btn btn-primary btn-sm" @click="openAccountModal()"><sticker name="add"></sticker>添加账号组</button>
+            </div>
           </div>
           <div v-if="!config.Accounts.length" class="empty-box">添加账号后即可查看流量和费用。</div>
           <div v-else class="account-lines" role="table" aria-label="云账号流量和费用">
@@ -717,7 +808,9 @@
               <div role="cell" class="book-money book-spend">
                 <small>本月消费</small>
                 <strong>{{acc.billing?.enabled?formatCurrencyValue(acc.billing.monthly_cost,acc.billing.cost_currency||acc.billing.currency):'—'}}</strong>
-                <small v-if="acc.monthlyBudgetLimit>0" class="budget-hint">预算 {{acc.monthlyBudgetLimit}}</small>
+                <small v-if="acc.billing?.enabled && acc.billing.round_down_discount" class="budget-hint">官方抹零 {{formatMoneyPrecise(acc.billing.round_down_discount, acc.billing.cost_currency||acc.billing.currency)}}</small>
+                <small v-if="acc.billing?.enabled && acc.billing.outstanding_amount>0" class="budget-hint">待付 {{formatMoneyPrecise(acc.billing.outstanding_amount, acc.billing.cost_currency||acc.billing.currency)}}</small>
+                <small v-if="acc.monthlyBudgetLimit>0" class="budget-hint">预算 {{acc.monthlyBudgetLimit}} <template v-if="acc.billing?.monthly_cost!=null">(余 {{Math.max(0, Number(acc.monthlyBudgetLimit)-Number(acc.billing.monthly_cost)).toFixed(2)}})</template></small>
                 <small v-if="acc.billing?.error" :title="privacy?null:acc.billing.error" class="warn budget-hint">账单待更新</small>
               </div>
               <div class="book-actions" role="cell">
@@ -731,6 +824,56 @@
                 </div>
               </div>
             </div>
+          </div>
+        </section>
+        <section class="bento-card" style="margin-top:14px">
+          <div class="card-head bordered">
+            <div>
+              <h2 class="card-title"><sticker name="protect"></sticker>云端隐形扣费体检与一键清理</h2>
+              <p class="card-sub">自动扫描各账号下的未绑定闲置 EIP（按小时扣保有费）、未挂载独立云盘、非镜像孤儿快照，以及处于 KeepCharging 普通停机仍在扣费的实例</p>
+            </div>
+            <button class="btn btn-primary btn-sm" :disabled="orphanAudit.scanning || !config.Accounts.length" @click="scanOrphanResources"><sticker name="search"></sticker>{{ orphanAudit.scanning ? '全账号扫描中...' : '开始隐形扣费体检' }}</button>
+          </div>
+          <div class="card-body stack">
+            <div v-if="orphanAudit.error" class="notice notice-cutoff">{{ privacy ? '扫描暂不可用' : orphanAudit.error }}</div>
+            <div v-for="(w, wi) in orphanAudit.warnings" :key="'ow-'+wi" class="notice notice-warn">{{ privacy ? '部分地域权限不足或扫描超时' : w }}</div>
+            <div v-if="!orphanAudit.scannedAt && !orphanAudit.scanning" class="empty-box" style="padding:22px">
+              <div>做小额控费（尤其是国际站 0.5 USD 参考线）前，强烈建议先扫一遍闲置 EIP 与普通停机扣费项</div>
+            </div>
+            <div v-else-if="orphanAudit.scannedAt && !orphanAudit.items.length" class="notice notice-live">
+              <span>体检通过（{{ formatTime(orphanAudit.scannedAt) }}）：未发现未绑定闲置 EIP、未挂载独立云盘、孤儿快照或普通停机扣费实例。</span>
+            </div>
+            <template v-else-if="orphanAudit.items.length">
+              <div class="row-between sub-glass" style="padding:10px 14px;flex-wrap:wrap;gap:8px">
+                <div>
+                  <strong>共检出 {{ orphanAudit.items.length }} 项潜在隐形扣费资源</strong>
+                  <span class="text-xs text-muted" style="margin-left:8px">扫描于 {{ formatTime(orphanAudit.scannedAt) }}</span>
+                </div>
+                <div class="row" style="gap:8px">
+                  <span v-for="(val, cur) in orphanAudit.wasteByCurrency" :key="cur" class="tag tag-warn mono">估算月损约 {{ formatMoneyPrecise(val, cur) }} {{ cur }}</span>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead><tr><th>类型</th><th>资源 / 名称</th><th>账号与地域</th><th>详情说明</th><th>估算月损</th><th style="text-align:right">操作</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(it, idx) in orphanAudit.items" :key="it.kind+'-'+it.resourceId">
+                      <td><span class="tag" :class="it.kind==='idle_eip'||it.kind==='keep_charging_stopped' ? 'tag-cutoff' : 'tag-warn'">{{ ({idle_eip:'闲置 EIP',unattached_disk:'未挂载云盘',old_snapshot:'孤儿快照',keep_charging_stopped:'普通停机扣费'})[it.kind] || it.kind }}</span></td>
+                      <td class="mono fw-600"><mosaic v-if="privacy" :seed="idx+41" label="资源已打码"></mosaic><template v-else>{{ it.name }}<div class="text-xs text-muted">{{ it.resourceId }}</div></template></td>
+                      <td class="text-xs"><mosaic v-if="privacy" :seed="idx+43" label="账号已打码"></mosaic><template v-else>{{ it.groupRemark }} · {{ it.regionId }}</template></td>
+                      <td class="text-xs text-muted">{{ it.detail }}</td>
+                      <td class="mono fw-600">{{ formatMoneyPrecise(it.estMonthlyWaste, it.currency) }}</td>
+                      <td style="text-align:right">
+                        <button v-if="it.canCleanup" class="btn btn-xs" :class="it.kind==='keep_charging_stopped'?'btn-primary':'btn-danger'" :disabled="orphanAudit.cleaningKey === (it.kind+':'+it.resourceId)" @click="cleanupOrphanItem(it)">
+                          {{ orphanAudit.cleaningKey === (it.kind+':'+it.resourceId) ? '处理中...' : it.cleanupLabel }}
+                        </button>
+                        <small v-else class="text-muted">{{ it.cleanupBlockedMsg || '暂不支持直接清理' }}</small>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
           </div>
         </section>
         <details class="bento-card ledger">
@@ -883,8 +1026,15 @@
         </section>
         <div v-if="insights.error" class="notice notice-warn">{{privacy?'数据暂不可用':insights.error}}</div>
         <div v-if="settingsSubTab === 'ddns'" class="bento-card bento-enter">
-          <div class="card-head bordered"><h2>动态域名解析</h2>
-            <label class="switch"><input type="checkbox" v-model="config.Ddns.enabled"><span class="switch-track"></span>启用 DDNS</label>
+          <div class="card-head bordered">
+            <h2>动态域名解析</h2>
+            <div class="row" style="gap:10px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm" :disabled="dnsTestState.busy" @click="testDNSConnection"><sticker name="protect"></sticker>{{ dnsTestState.busy ? '验证连通中...' : '测试 DNS 连通性' }}</button>
+              <label class="switch"><input type="checkbox" v-model="config.Ddns.enabled"><span class="switch-track"></span>全局自动 DDNS</label>
+            </div>
+          </div>
+          <div v-if="dnsTestState.message" style="padding:10px 18px 0">
+            <div class="notice" :class="dnsTestState.ok ? 'notice-live' : 'notice-cutoff'">{{ privacy ? (dnsTestState.ok ? 'DNS 凭据与域名验证通过（隐私模式已隐藏域名与 Zone ID）' : '连接验证未通过，请核对凭据与域名') : dnsTestState.message }}</div>
           </div>
           <div class="card-body form-grid">
             <label class="field">解析服务商<select class="select" v-model="config.Ddns.provider"><option value="cloudflare">Cloudflare</option><option value="alidns">阿里云 DNS</option><option value="dnspod">腾讯云 DNSPod</option><option value="huawei">华为云 DNS</option></select></label>
@@ -898,7 +1048,7 @@
               <label class="field">{{config.Ddns.provider==='dnspod'?'SecretId':'Access Key ID'}}<mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" v-model.trim="config.Ddns[config.Ddns.provider].id"></label>
               <label class="field">{{config.Ddns.provider==='dnspod'?'SecretKey':'Access Key Secret'}}<mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="password" v-model="config.Ddns[config.Ddns.provider].secret"></label>
             </template>
-            <p class="field full text-muted text-sm">启用全局自动 DDNS 后会为每台实例自动维护同名子域名；也可在下方或「自动化 -> DNS 域名绑定」中按需显式绑定任意多条独立子域名到指定实例或编排组。</p>
+            <p class="field full text-muted text-sm">填写根域名与服务商凭据并保存后，编排组共享域名及「自动化 -> DNS 域名绑定」即可生效，无需开启上方开关。开启「全局自动 DDNS」后，还会额外为每台实例自动维护同名子域名。</p>
             <div class="field full row-between sub-glass" style="padding:10px 14px">
               <div>
                 <strong>显式多域名记录绑定管理</strong>
@@ -911,11 +1061,26 @@
 
         <div v-if="settingsSubTab === 'notify'" class="bento-grid-12 bento-enter">
           <div class="bento-card span-12">
-            <div class="card-head bordered">
+            <div class="card-head">
               <div><h2 class="card-title">每日汇总推送</h2><p class="card-sub">定时播报实例运行态、CDT 流量消耗及账户余额与本月消费</p></div>
               <div class="row">
                 <input class="input mono" style="width:130px" type="time" v-model="config.Notification.daily_time">
                 <label class="switch"><input type="checkbox" v-model="config.Notification.daily_enabled"><span class="switch-track"></span><span>启用</span></label>
+              </div>
+            </div>
+          </div>
+          <div v-if="insights.loaded" class="bento-card span-12">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">夜间免打扰时段（北京时间）</h2>
+                <p class="card-sub">窗口内延迟投递常规换班、日常播报等低优通知至结束时统一发送；流量熔断、预算超限、探活异常与抢占回收等高危告警始终即时穿透</p>
+              </div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <input class="input mono" style="width:130px" type="time" v-model="preferences.quiet_hours_start" :disabled="preferences.quiet_hours_enabled!=='1'">
+                <span>至</span>
+                <input class="input mono" style="width:130px" type="time" v-model="preferences.quiet_hours_end" :disabled="preferences.quiet_hours_enabled!=='1'">
+                <label class="switch"><input type="checkbox" :checked="preferences.quiet_hours_enabled==='1'" @change="preferences.quiet_hours_enabled=$event.target.checked?'1':'0'"><span class="switch-track"></span><span>启用免打扰</span></label>
+                <button v-if="optionsDirty" type="button" class="btn btn-primary btn-xs" @click="saveInsights"><sticker name="save"></sticker>保存时段</button>
               </div>
             </div>
           </div>
@@ -931,7 +1096,7 @@
             <div class="card-body form-grid">
               <div class="field">
                 <label class="field-label">推送渠道预设</label>
-                <select class="select" v-model="config.Notification.webhook.preset">
+                <select class="select" v-model="config.Notification.webhook.preset" @change="onWebhookPresetChange">
                   <option v-for="p in WEBHOOK_PRESETS" :key="p.value" :value="p.value">{{ p.label }}</option>
                 </select>
               </div>
@@ -1070,7 +1235,7 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
                 <tbody>
                   <tr v-for="(k,ki) in apiKeys" :key="k.id">
                     <td class="fw-600"><mosaic v-if="privacy" :seed="ki+4" label="隐私内容已打码"></mosaic><template v-else>{{ k.name }}</template></td>
-                    <td class="mono"><mosaic v-if="privacy" :seed="ki+5" label="隐私内容已打码"></mosaic><template v-else>{{ k.keyPrefix }}...</template></td>
+                    <td class="mono"><mosaic v-if="privacy" :seed="ki+5" label="隐私内容已打码"></mosaic><template v-else>{{ k.keyPrefix }}</template></td>
                     <td><span class="tag" :class="k.scopes.includes('control') ? 'tag-warn' : 'tag-signal'">{{ k.scopes }}</span></td>
                     <td class="text-xs text-muted">{{ k.lastUsedAt ? formatTime(k.lastUsedAt) : '尚未使用' }}</td>
                     <td><span class="tag" :class="k.revokedAt ? 'tag-cutoff' : 'tag-live'">{{ k.revokedAt ? '已吊销' : '生效中' }}</span></td>
@@ -1088,9 +1253,34 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
             <div class="card-body stack">
               <div class="field"><label class="field-label">新管理员密码（留空不改）</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="password" v-model="config.admin_password" placeholder="6 至 72 字符"></div>
               <label class="switch"><input type="checkbox" v-model="config.password_login_enabled"><span class="switch-track"></span><span>允许密码登录</span></label>
-              <div class="sub-glass row-between">
-                <div><div class="fw-600 text-sm">已注册 Passkey：{{ config.passkey_count || 0 }} 个</div><div class="text-xs text-muted">需在 HTTPS 域名下使用</div></div>
-                <button class="btn btn-sm" :disabled="!passkeySupported" @click="registerPasskey"><sticker name="security"></sticker>注册 Passkey</button>
+              <div class="sub-glass stack" style="gap:8px">
+                <div class="row-between">
+                  <div><div class="fw-600 text-sm">已注册 Passkey：{{ config.passkey_count || 0 }} 个</div><div class="text-xs text-muted">支持管理多设备备注与独立吊销（需 HTTPS 域名）</div></div>
+                </div>
+                <div class="row inline-pair" style="gap:6px">
+                  <mosaic v-if="privacy" class="field-mask" style="flex:1" label="设备备注已打码"></mosaic>
+                  <input v-else class="input" v-model.trim="newPasskeyName" maxlength="48" placeholder="新设备备注（如 MacBook TouchID / iPhone）">
+                  <button class="btn btn-sm btn-primary" :disabled="!passkeySupported" @click="registerPasskey"><sticker name="security"></sticker>注册</button>
+                </div>
+                <div v-if="passkeys.length" class="stack" style="gap:6px">
+                  <div v-for="(pk, pki) in passkeys" :key="pk.id" class="row-between" style="padding:7px 9px;border-radius:8px;border:1px solid var(--border);gap:6px">
+                    <div style="min-width:0;flex:1">
+                      <div v-if="editingPasskeyId===pk.id && !privacy" class="row inline-pair" style="gap:4px">
+                        <input class="input" style="padding:4px 8px" v-model.trim="editingPasskeyName" maxlength="48" @keyup.enter="saveRenamePasskey(pk)">
+                        <button class="btn btn-primary btn-xs" :disabled="passkeyBusy" @click="saveRenamePasskey(pk)">保存</button>
+                        <button class="btn btn-xs" @click="editingPasskeyId=0">取消</button>
+                      </div>
+                      <template v-else>
+                        <div class="fw-600 text-sm"><mosaic v-if="privacy" :seed="pki+21" label="通行密钥名称已打码"></mosaic><template v-else>{{ pk.name }}</template></div>
+                        <div class="text-xs text-muted">绑定 {{ formatTime(pk.createdAt) }} · 最近使用 {{ pk.lastUsedAt ? formatTime(pk.lastUsedAt) : '尚未使用' }}</div>
+                      </template>
+                    </div>
+                    <div v-if="editingPasskeyId!==pk.id || privacy" class="row" style="gap:4px">
+                      <button class="btn btn-xs" @click="startRenamePasskey(pk)"><sticker name="edit"></sticker>改名</button>
+                      <button class="btn btn-danger btn-xs" :disabled="passkeyBusy" @click="deletePasskey(pk)"><sticker name="remove"></sticker>移除</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1121,8 +1311,8 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
           <div class="bento-card span-12">
             <div class="card-head bordered">
               <div>
-                <h2 class="card-title"><sticker name="palette"></sticker>多主题视觉工坊（8 套独立风格）</h2>
-                <p class="card-sub">八套完全独立的界面语言、专属生图徽标、定制矢量图标库与 GPU 动态光效，点击即刻无刷新切换（右上角亦可随时快速切换）</p>
+                <h2 class="card-title"><sticker name="palette"></sticker>多主题视觉工坊（11 套独立风格）</h2>
+                <p class="card-sub">十一套完全独立的界面语言、专属压缩徽标、定制矢量图标库与 GPU 动态光效，点击即刻无刷新切换（右上角亦可随时快速切换）</p>
               </div>
               <span class="tag tag-signal">{{ currentThemeMeta.name }} · {{ themeText }}</span>
             </div>
@@ -1177,12 +1367,18 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
                   </div>
                 </div>
               </div>
-              <div v-else class="sub-glass row-between">
-                <div>
-                  <div class="fw-600 text-sm">当前启用「{{ currentThemeMeta.name }}」专属徽标与图标</div>
-                  <div class="text-xs text-muted">切回「经典暖系」可选用 16 款预设插画头像，或直接在下方配置自定义 Logo</div>
+              <div v-else class="sub-glass stack" style="gap:8px">
+                <div class="row-between">
+                  <div>
+                    <div class="fw-600 text-sm">当前启用「{{ currentThemeMeta.name }}」专属徽标与图标</div>
+                    <div class="text-xs text-muted">切回「经典暖系」可选用 16 款预设插画头像，或直接在下方配置自定义 Logo</div>
+                  </div>
+                  <img :src="currentThemeMeta.logo" alt="" style="width:40px;height:40px;border-radius:8px;object-fit:cover">
                 </div>
-                <img :src="currentThemeMeta.logo" alt="" style="width:40px;height:40px;border-radius:8px;object-fit:cover">
+                <div v-if="localGif" class="row">
+                  <button type="button" class="btn btn-sm" :aria-pressed="gifSelected" @click="useGif(!gifSelected)">{{ gifSelected ? '切回主题徽标' : '使用本机 GIF' }}</button>
+                  <button type="button" class="btn btn-sm btn-danger" @click="removeLogoGif">移除本机 GIF</button>
+                </div>
               </div>
               <label class="switch"><input type="checkbox" v-model="motion"><span class="switch-track"></span>Logo 动画与界面过渡</label>
               <div class="field"><label class="field-label">自定义 Logo 地址（站内或 https://）</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input mono" v-model="config.AppBrand.logo_url" placeholder="留空使用默认图标"></div>
@@ -1265,6 +1461,10 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
             <div v-if="logController.state.error" class="notice notice-cutoff">
               <span>{{privacy?'数据暂不可用':logController.state.error}}</span>
               <button class="btn btn-xs" data-share-safe @click="logController.retry()"><sticker name="sync"></sticker>重试</button>
+            </div>
+            <div v-else-if="logController.state.pollError" class="notice notice-warn">
+              <span>{{privacy?'实时轮询暂不可用':('自动刷新异常：'+logController.state.pollError)}}</span>
+              <button class="btn btn-xs" data-share-safe @click="logController.refresh()"><sticker name="sync"></sticker>立即刷新</button>
             </div>
             <div v-if="!logController.displayRows.length && !logController.state.loading" class="empty-box">暂无日志记录</div>
             <div v-else :key="privacy?'masked-logs':'normal-logs'" class="log-list" v-log-motion="{ key: logController.motionKey, busy: logController.state.loading }">
@@ -1373,8 +1573,9 @@ docker compose pull && docker compose up -d</div>
           <div class="row-between" style="flex-wrap:wrap;gap:6px">
             <strong>EIP 更换任务 · {{ eipStateLabel(drawerInst.eipTask.state) }}</strong>
             <div class="row" style="gap:6px">
-              <button v-if="drawerInst.eipTask.state==='old_kept'" class="btn btn-xs" :disabled="busyIds[drawerInst.id]" @click="rollbackRetainedEip(drawerInst)"><sticker name="back"></sticker>回退至旧 IP</button>
-              <button v-if="drawerInst.eipTask.state==='old_kept'" class="btn btn-danger btn-xs" :disabled="busyIds[drawerInst.id]" @click="releaseRetainedEip(drawerInst)"><sticker name="remove"></sticker>释放旧 IP</button>
+              <button v-if="drawerInst.eipTask.state==='failed'" class="btn btn-primary btn-xs" :disabled="busyIds[drawerInst.id]" @click="retryFailedEip(drawerInst)"><sticker name="sync"></sticker>重试</button>
+              <button v-if="drawerInst.eipTask.state==='old_kept' || (drawerInst.eipTask.state==='failed' && drawerInst.eipTask.oldAllocationId)" class="btn btn-xs" :disabled="busyIds[drawerInst.id]" @click="rollbackRetainedEip(drawerInst)"><sticker name="back"></sticker>回退至旧 IP</button>
+              <button v-if="drawerInst.eipTask.state==='old_kept' || (drawerInst.eipTask.state==='failed' && drawerInst.eipTask.oldAllocationId && drawerInst.eipTask.newAllocationId && drawerInst.eipAllocationId === drawerInst.eipTask.newAllocationId)" class="btn btn-danger btn-xs" :disabled="busyIds[drawerInst.id]" @click="releaseRetainedEip(drawerInst)"><sticker name="remove"></sticker>释放旧 IP</button>
               <button class="btn btn-xs" @click="replaceInstanceIP(drawerInst)">查看进度</button>
             </div>
           </div>
@@ -1519,28 +1720,6 @@ docker compose pull && docker compose up -d</div>
       <div class="modal-foot">
         <button class="btn" @click="bwModal.open = false"><sticker name="back"></sticker>取消</button>
         <button class="btn btn-primary" :disabled="bwModal.busy" @click="saveBandwidth"><sticker name="save"></sticker>{{ bwModal.busy ? '提交中...' : '确认调整' }}</button>
-      </div>
-    </div>
-  </div>
-
-  <div v-if="historyModal.open" class="modal-scrim" @click.self="historyModal.open = false">
-    <div role="dialog" aria-modal="true" class="modal-box lg">
-      <div class="modal-head">
-        <div>
-          <h3 class="modal-title">实例流量趋势：{{ historyModal.inst?.instanceName || historyModal.inst?.instanceId }}</h3>
-          <div class="meta-inline"><span class="mono">{{ historyModal.inst?.instanceId }}</span><span>{{ historyModal.inst?.regionId }}</span></div>
-        </div>
-        <div class="row">
-          <div class="seg-group">
-            <button class="seg-btn" :class="{ active: historyModal.range === '24h' }" @click="historyModal.range = '24h'">24 小时</button>
-            <button class="seg-btn" :class="{ active: historyModal.range === '30d' }" @click="historyModal.range = '30d'">近 30 天</button>
-          </div>
-          <button class="btn btn-ghost btn-xs" @click="historyModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
-        </div>
-      </div>
-      <div class="modal-body">
-        <div v-if="historyModal.loading" class="empty-box">读取历史流量中...</div>
-        <div v-else ref="historyChartEl" class="chart-stage-modal"></div>
       </div>
     </div>
   </div>
@@ -1699,11 +1878,12 @@ docker compose pull && docker compose up -d</div>
       <div class="modal-body form-grid">
         <div class="field full"><label class="switch"><input type="checkbox" v-model="spotModal.form.enabled"><span class="switch-track"></span><span>实例被回收时自动按模板重建</span></label></div>
         <div class="field"><label class="field-label">实例名称</label><input class="input" v-model="spotModal.form.instanceName"></div>
-        <div class="field"><label class="field-label">实例规格</label><input class="input mono" v-model="spotModal.form.instanceType"></div>
+        <div class="field"><label class="field-label">主实例规格</label><input class="input mono" v-model="spotModal.form.instanceType"></div>
+        <div class="field full"><label class="field-label">备选兜底规格队列（可选，逗号分隔，主规格缺货时按序跨可用区自动兜底）</label><input class="input mono" v-model.trim="spotModal.form.fallbackInstanceTypesText" placeholder="ecs.e-c1m1.large, ecs.e-c2m1.large, ecs.t6-c1m1.large"></div>
         <label class="field">保护期<select class="select" v-model.number="spotModal.form.spotDuration"><option :value="0">无保护期</option><option :value="1">1 小时</option></select></label>
         <label class="field" v-if="spotModal.form.spotStrategy==='SpotWithPriceLimit'">每小时最高出价<input class="input" type="number" min="0.001" step="0.001" v-model.number="spotModal.form.spotPriceLimit"></label>
         <div class="field"><label class="field-label">竞价策略</label><select class="select" v-model="spotModal.form.spotStrategy"><option value="SpotAsPriceGo">SpotAsPriceGo</option><option value="SpotWithPriceLimit">SpotWithPriceLimit</option></select></div>
-        <div class="field"><label class="field-label">操作系统</label><select class="select" v-model="spotModal.form.osKey"><option v-for="o in OS_OPTIONS" :key="o.key" :value="o.key">{{ o.label }}</option></select></div>
+        <div class="field"><label class="field-label">操作系统</label><select class="select" v-model="spotModal.form.osKey" @change="onSpotOsChange"><option v-for="o in OS_OPTIONS" :key="o.key" :value="o.key">{{ o.label }}</option></select></div>
         <div class="field"><label class="field-label">带宽峰值 (Mbps)</label><input class="input mono" type="number" min="1" max="1000" v-model.number="spotModal.form.internetMaxBandwidthOut"></div>
         <div class="field"><label class="field-label">优先复用 EIP ID</label><input class="input mono" v-model="spotModal.form.eipAllocationId" placeholder="eip-..."></div>
         <div class="field"><label class="field-label">冷却时间 (秒)</label><input class="input mono" type="number" min="60" v-model.number="spotModal.form.cooldownSeconds"></div>
@@ -1807,6 +1987,15 @@ docker compose pull && docker compose up -d</div>
               <button class="btn btn-danger btn-sm" :disabled="busyIds[eipModal.inst?.id]" @click="releaseRetainedEip(eipModal.inst)"><sticker name="remove"></sticker>释放保留旧 IP</button>
             </div>
           </div>
+          <div v-else-if="eipModal.task.state === 'failed'" class="row-between sub-glass" style="flex-wrap:wrap;gap:8px">
+            <div class="text-xs text-muted">任务在执行中中止，请核对上方步骤日志后选择重试、回退、释放旧 IP 或重新发起：</div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button class="btn btn-primary btn-sm" :disabled="busyIds[eipModal.inst?.id]" @click="retryFailedEip(eipModal.inst)"><sticker name="sync"></sticker>重试失败步骤</button>
+              <button v-if="eipModal.task.oldAllocationId" class="btn btn-sm" :disabled="busyIds[eipModal.inst?.id]" @click="rollbackRetainedEip(eipModal.inst)"><sticker name="back"></sticker>回退至旧 IP</button>
+              <button v-if="eipModal.task.oldAllocationId && eipModal.task.newAllocationId && eipModal.inst?.eipAllocationId === eipModal.task.newAllocationId" class="btn btn-danger btn-sm" :disabled="busyIds[eipModal.inst?.id]" @click="releaseRetainedEip(eipModal.inst)"><sticker name="remove"></sticker>释放旧 IP</button>
+              <button class="btn btn-sm" @click="startFreshEipReplace(eipModal.inst)">重新核对发起</button>
+            </div>
+          </div>
         </template>
       </div>
       <div class="modal-foot">
@@ -1826,7 +2015,7 @@ docker compose pull && docker compose up -d</div>
         <div class="form-grid">
           <div class="field full">
             <label class="field-label">目标实例</label>
-            <select class="select" v-model.number="keepaliveModal.form.accountId">
+            <select class="select" v-model.number="keepaliveModal.form.accountId" @change="onKeepaliveAccountChange">
               <option v-for="inst in instances" :key="'ka-'+inst.id" :value="inst.id">{{ inst.instanceName || inst.instanceId }} ({{ inst.regionId }} · {{ ownerBadgeText(inst) }})</option>
             </select>
           </div>
@@ -1883,6 +2072,7 @@ docker compose pull && docker compose up -d</div>
           <div class="field">
             <label class="field-label">编排模式</label>
             <select class="select" v-model="rotationModal.form.mode">
+              <option value="budget">月费预算接力 (Budget · 0.5 USD 参考线/自动切机)</option>
               <option value="shift">联合换班 (Shift · 时刻表/按月/周期)</option>
               <option value="balance">流量均衡 (Balance · 整点评估/只停不拉)</option>
               <option value="failover">主备切换 (Failover)</option>
@@ -1898,15 +2088,87 @@ docker compose pull && docker compose up -d</div>
             </div>
           </div>
           <div v-if="rotationModal.form.mode==='runtime' || (rotationModal.form.mode==='shift' && rotationModal.form.shiftScheduleType==='hours')" class="field"><label class="field-label">轮班周期 (小时)</label><input class="input mono" type="number" min="1" max="168" v-model.number="rotationModal.form.shiftHours"></div>
+          <template v-if="rotationModal.form.mode === 'budget'">
+            <div class="field">
+              <div class="row-between">
+                <label class="field-label">单号月预算切换红线</label>
+                <span class="row" style="gap:4px">
+                  <button v-for="preset in (rotationModal.form.budgetCurrency==='CNY'?[1,5,10]:[0.40,0.42,0.45])" :key="'bp-'+preset" type="button" class="btn btn-xs" :class="{'btn-primary':rotationModal.form.budgetLimit===preset}" @click="rotationModal.form.budgetLimit=preset">{{ preset }}</button>
+                </span>
+              </div>
+              <input class="input mono" type="number" min="0.01" step="0.01" v-model.number="rotationModal.form.budgetLimit">
+              <small class="text-muted">推荐国际站设 0.40–0.45 USD（预留 1–3h BSS 出账延迟缓冲）；次月北京时间 1 日自动重置解除。</small>
+            </div>
+            <div class="field">
+              <label class="field-label">预算币种与调度子策略</label>
+              <div class="row inline-pair" style="gap:6px">
+                <select class="select" style="flex:0 0 112px;width:112px" v-model="rotationModal.form.budgetCurrency">
+                  <option value="">自动</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="CNY">CNY (¥)</option>
+                </select>
+                <select class="select" v-model="rotationModal.form.budgetStrategy">
+                  <option value="relay">接力控费（跑近红线切至最低号）</option>
+                  <option value="equalize">费用均摊（差值达标拉平多号）</option>
+                </select>
+              </div>
+            </div>
+            <template v-if="rotationModal.form.budgetStrategy === 'equalize'">
+              <div class="field">
+                <label class="field-label">均摊切换最小费用差值</label>
+                <input class="input mono" type="number" min="0.01" step="0.01" v-model.number="rotationModal.form.budgetDiff">
+              </div>
+              <div class="field">
+                <label class="field-label">均摊整点评估间隔</label>
+                <select class="select" v-model.number="rotationModal.form.evalIntervalHours">
+                  <option :value="1">每 1 小时</option>
+                  <option :value="3">每 3 小时</option>
+                  <option :value="6">每 6 小时</option>
+                  <option :value="12">每 12 小时</option>
+                  <option :value="24">每 24 小时</option>
+                  <option :value="0">实时巡检</option>
+                </select>
+              </div>
+            </template>
+            <div class="field">
+              <label class="field-label">账单统计口径与刷新频率</label>
+              <div class="row inline-pair" style="gap:6px">
+                <select class="select" v-model="rotationModal.form.budgetBasis">
+                  <option value="pretax">税前应付 (PretaxAmount · 推荐)</option>
+                  <option value="outstanding">未结清待付 (Outstanding)</option>
+                </select>
+                <select class="select" style="flex:0 0 112px;width:112px" v-model.number="rotationModal.form.budgetRefreshMinutes">
+                  <option :value="5">5 分钟</option>
+                  <option :value="15">15 分钟</option>
+                  <option :value="30">30 分钟</option>
+                  <option :value="60">60 分钟</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label">全员达红线兜底动作</label>
+              <select class="select" v-model="rotationModal.form.budgetExhaustedAction">
+                <option value="stop_all">全组停机保预算（推荐 · 可切备用 IP）</option>
+                <option value="keep_lowest">保持消费最低节点继续服务并告警</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content:center">
+              <label class="switch"><input type="checkbox" v-model="rotationModal.form.budgetIncludeUnposted"><span class="switch-track"></span><span>保守估算（含未入账小时在途费）</span></label>
+            </div>
+            <div class="field full notice notice-warn" style="padding:8px 12px;font-size:12px">
+              <span>客观说明：阿里云官方文档仅定义 0.01 精度截尾抹零，从未承诺月账单低于 0.50 USD 必免单。本模式的核心价值是将单号月消费锁死在红线内并自动接力，请务必确保非当班按量实例开启 StopCharging（节省停机）。</span>
+            </div>
+          </template>
           <template v-if="rotationModal.form.mode === 'balance'">
             <div class="field">
               <div class="row-between">
-                <label class="field-label">流量均衡差值阈值 (GB)</label>
+                <label class="field-label">账号剩余流量差值阈值 (GB)</label>
                 <span class="row" style="gap:4px">
                   <button v-for="preset in [1,5,10,30,50]" :key="preset" type="button" class="btn btn-xs" :class="{'btn-primary':rotationModal.form.balanceDiffGb===preset}" @click="rotationModal.form.balanceDiffGb=preset">{{preset}}G</button>
                 </span>
               </div>
               <input class="input mono" type="number" min="0.5" step="0.5" v-model.number="rotationModal.form.balanceDiffGb">
+              <small class="text-muted">按各节点所属阿里云账号流量池剩余额度对比（综合 CDT / 云监控 / 探针取高值），避免混用 20G 与 200G 账号或多机共享池时误切。</small>
             </div>
             <div class="field">
               <label class="field-label">整点评估网格间隔</label>
@@ -1928,6 +2190,10 @@ docker compose pull && docker compose up -d</div>
           <div v-if="rotationModal.form.mode==='shift'" class="field"><span class="field-label">异常自动接替</span><label class="switch"><input type="checkbox" v-model="rotationModal.form.failoverEnabled"><span class="switch-track"></span><span>当班超限/卡死自动顺延接替</span></label></div>
           <label class="field">全部不可用时的备用 IPv4（可选）<input class="input" v-model.trim="rotationModal.form.fallbackIp" placeholder="留空时保持/清空共享解析"></label>
           <div class="field"><label class="field-label">默认共享域名（可选，也可在 DNS 绑定中添加多域名）</label><input class="input mono" v-model="rotationModal.form.domainRecord" placeholder="hk 或 hk.example.com"></div>
+          <div v-if="rotationModal.form.domainRecord.trim() && !ddnsConfigured" class="field full notice notice-warn" style="padding:8px 12px">
+            <span>尚未在「系统设置 -> 域名解析」中配置根域名与 DNS 服务商凭据，切换时将无法更新共享域名。</span>
+            <button type="button" class="btn btn-xs" @click="goConfigureDDNS">去配置 DNS 凭据</button>
+          </div>
           <div class="field"><label class="field-label">DNS 解析策略</label><select class="select" v-model="rotationModal.form.dnsMode"><option value="single_active">单活解析</option><option value="round_robin">多 A 轮询</option></select></div>
           <div class="field"><label class="switch"><input type="checkbox" v-model="rotationModal.form.enabled"><span class="switch-track"></span><span>启用自动编排</span></label></div>
           <div v-if="config.Ddns.provider==='cloudflare'" class="field"><label class="switch"><input type="checkbox" v-model="rotationModal.form.dnsProxied"><span class="switch-track"></span><span>共享域名代理</span></label></div>
@@ -1945,7 +2211,25 @@ docker compose pull && docker compose up -d</div>
           </div>
         </div>
 
-        <details v-if="rotationModal.form.mode!=='shift' || rotationModal.form.shiftScheduleType==='hours'" class="ledger"><summary>24 小时指定节点排班 · 北京时间（可选）</summary>
+        <div class="sub-glass stack" style="gap:8px">
+          <div class="row-between">
+            <div>
+              <div class="fw-600 text-sm">周期性业务探活（TCP / HTTP / HTTPS）</div>
+              <div class="text-xs text-muted">值班节点显示 Running 但端口挂死/IP 阻断时自动告警，并可选联动故障转移</div>
+            </div>
+            <label class="switch"><input type="checkbox" v-model="rotationModal.form.hcEnabled"><span class="switch-track"></span><span>启用周期探活</span></label>
+          </div>
+          <div v-if="rotationModal.form.hcEnabled" class="form-grid-3">
+            <div class="field"><label class="field-label">探测协议</label><select class="select" v-model="rotationModal.form.hcProtocol"><option value="tcp">TCP 端口</option><option value="http">HTTP GET</option><option value="https">HTTPS GET</option></select></div>
+            <div class="field"><label class="field-label">探测端口</label><input class="input mono" type="number" min="1" max="65535" v-model.number="rotationModal.form.hcPort"></div>
+            <div v-if="rotationModal.form.hcProtocol!=='tcp'" class="field"><label class="field-label">HTTP 路径</label><input class="input mono" v-model.trim="rotationModal.form.hcPath" placeholder="/"></div>
+            <div class="field"><label class="field-label">探测间隔 (秒)</label><select class="select" v-model.number="rotationModal.form.hcIntervalSec"><option :value="30">30 秒</option><option :value="60">60 秒（推荐）</option><option :value="120">120 秒</option><option :value="300">300 秒</option></select></div>
+            <div class="field"><label class="field-label">连续失败阈值 (次)</label><input class="input mono" type="number" min="1" max="10" v-model.number="rotationModal.form.hcFailThreshold"></div>
+            <div class="field"><label class="field-label">异常触发动作</label><select class="select" v-model="rotationModal.form.hcAction"><option value="alert_only">仅发送异常告警</option><option value="failover">自动故障转移至健康备机</option></select></div>
+          </div>
+        </div>
+
+        <details v-if="rotationModal.form.mode!=='budget' && (rotationModal.form.mode!=='shift' || rotationModal.form.shiftScheduleType==='hours')" class="ledger"><summary>24 小时指定节点排班 · 北京时间（可选）</summary>
           <small>各时段可指定优先节点，未指定时按编排策略选择。缓冲期间保留原实例，复核失败尝试回滚。</small>
           <div class="hour-grid"><label v-for="n in 24">{{String(n-1).padStart(2,'0')}} 时
           <select class="select" :value="rotationModal.form.plan.hours[n-1]||0" @change="setHour(n-1,$event.target.value)">
@@ -2003,11 +2287,11 @@ docker compose pull && docker compose up -d</div>
                 <input class="input mono" type="number" min="1" max="31" style="max-width:85px" v-model.number="mc.endDay">
                 <span>日值班</span>
               </div>
-              <div v-else-if="rotationModal.form.mode==='balance'" class="row-between" style="flex-wrap:wrap;gap:6px">
-                <span class="text-xs text-muted">非当班时动作（“只停不拉”：保持运行不会主动唤醒已停机备机）</span>
-                <select class="select" style="max-width:240px;padding:4px 8px" v-model="mc.offAction">
+              <div v-else-if="rotationModal.form.mode==='balance' || rotationModal.form.mode==='budget'" class="row-between" style="flex-wrap:wrap;gap:6px">
+                <span class="text-xs text-muted">{{ rotationModal.form.mode==='budget' ? '非当班时停机策略（强烈推荐 StopCharging 节省停机以免持续烧预算）' : '非当班时动作（“只停不拉”：保持运行不会主动唤醒已停机备机）' }}</span>
+                <select class="select" style="max-width:255px;padding:4px 8px" v-model="mc.offAction">
+                  <option value="stop">下班后自动省钱停机 (stop · 控费推荐)</option>
                   <option value="keep">下班后保持当前状态 (keep · 只停不拉)</option>
-                  <option value="stop">下班后自动停机省费 (stop)</option>
                 </select>
               </div>
             </div>
@@ -2017,6 +2301,206 @@ docker compose pull && docker compose up -d</div>
       <div class="modal-foot">
         <button class="btn" @click="rotationModal.open = false"><sticker name="back"></sticker>取消</button>
         <button class="btn btn-primary" :disabled="rotationModal.busy" @click="saveRotationGroup"><sticker name="save"></sticker>{{ rotationModal.busy ? '保存中...' : '保存编排组' }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4-Step Smart One-Click Rotation Wizard (Zero-touch on existing groups) -->
+  <div v-if="wizardModal.open" class="modal-scrim" @click.self="wizardModal.open = false">
+    <div role="dialog" aria-modal="true" class="modal-box lg">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title"><sticker name="star"></sticker>一键配置多机轮换与预算接力向导</h3>
+          <div class="text-xs text-muted">全新创建独立编排组 · 绝不改动任何已配置的旧编排组与其他实例</div>
+        </div>
+        <button class="btn btn-ghost btn-xs" @click="wizardModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+      </div>
+      <div class="modal-body stack">
+        <div class="wizard-steps">
+          <div class="wizard-step" :class="{active:wizardModal.step===1,done:wizardModal.step>1}">1. 选择场景模板</div>
+          <div class="wizard-step" :class="{active:wizardModal.step===2,done:wizardModal.step>2}">2. 勾选参轮服务器</div>
+          <div class="wizard-step" :class="{active:wizardModal.step===3,done:wizardModal.step>3}">3. 红线、停机与域名</div>
+          <div class="wizard-step" :class="{active:wizardModal.step===4}">4. 总览确认与上线</div>
+        </div>
+
+        <template v-if="wizardModal.step === 1">
+          <div class="wizard-scenario-grid">
+            <button v-for="sc in WIZARD_SCENARIOS" :key="sc.id" type="button" class="wizard-scenario-card" :class="{active:wizardModal.scenario===sc.id}" @click="selectWizardScenario(sc.id)">
+              <div class="row-between">
+                <strong class="text-sm">{{ sc.title }}</strong>
+                <span class="tag tag-signal">{{ sc.badge }}</span>
+              </div>
+              <p class="text-xs text-muted" style="margin:6px 0 0;text-align:left;line-height:1.55">{{ sc.desc }}</p>
+            </button>
+          </div>
+          <div class="notice notice-live" style="font-size:12.5px">
+            <span>老配置保护：本向导仅新建独立编排组，绝不覆盖任何既有轮换组与 DNS 记录；已加入启用编排组的实例会自动加锁跳过，默认预选也会避开已设单机保活的实例（若您主动勾选，预检将给出明确提醒）。</span>
+          </div>
+        </template>
+
+        <template v-else-if="wizardModal.step === 2">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div>
+              <div class="fw-600 text-sm">选择要加入本组轮换的服务器（建议选 2 台以上不同阿里云账号的实例）</div>
+              <div class="text-xs text-muted">已在其他启用编排组中的实例已加锁置灰，防止误改老轮换配置</div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button v-if="wizardModal.form.mode==='budget' && wizardModal.form.memberIds.length" type="button" class="btn btn-xs" :disabled="wizardModal.testingBss" @click="runWizardPreflight(true)"><sticker name="protect"></sticker>{{ wizardModal.testingBss ? '检测 BSS 权限中...' : '一键检测账单权限' }}</button>
+              <button v-if="wizardModal.form.mode==='budget'" type="button" class="btn btn-xs" @click="copyBssRamPolicy"><sticker name="copy"></sticker>复制最小 BSS 权限</button>
+            </div>
+          </div>
+
+          <div class="stack" style="gap:6px;max-height:240px;overflow-y:auto">
+            <div v-for="(inst, idx) in wizardSelectableInstances" :key="'wp-'+inst.id" class="row-between sub-glass" style="padding:8px 11px" :style="(inst.owner?.groupId > 0 && inst.owner?.groupEnabled) ? 'opacity:.52' : ''">
+              <label class="row" style="cursor:pointer;flex:1;min-width:0;gap:8px">
+                <input type="checkbox" :disabled="inst.owner?.groupId > 0 && inst.owner?.groupEnabled" :checked="wizardModal.form.memberIds.includes(inst.id)" @change="toggleWizardMember(inst.id)">
+                <div style="min-width:0;flex:1">
+                  <div class="filter-wrap" style="gap:5px">
+                    <strong class="text-sm"><mosaic v-if="protectedName(inst)" :seed="idx" label="实例已打码"></mosaic><template v-else>{{ inst.instanceName || inst.instanceId }}</template></strong>
+                    <span class="tag tag-muted">{{ regionName(inst.regionId) }}</span>
+                    <span v-if="inst.spotStrategy && inst.spotStrategy!=='NoSpot'" class="tag tag-spot">抢占式</span>
+                    <span v-if="inst.preferredStopMode==='StopCharging'" class="tag tag-live">省钱停机</span>
+                  </div>
+                  <div class="text-xs text-muted mono" style="margin-top:2px">
+                    <mosaic v-if="privacy" :seed="idx+11" label="IP与流量已打码"></mosaic>
+                    <template v-else>
+                      {{ inst.publicIp || '无公网 IP' }}
+                      <template v-if="rowPool(inst)?.available"> · 账号剩 {{ formatGB(rowPool(inst).remaining) }}</template>
+                      <template v-if="config.Accounts.find(a=>a.groupKey===inst.groupKey)?.billing?.monthly_cost != null"> · 本月 {{ formatMoneyPrecise(config.Accounts.find(a=>a.groupKey===inst.groupKey).billing.monthly_cost, config.Accounts.find(a=>a.groupKey===inst.groupKey).billing.cost_currency || config.Accounts.find(a=>a.groupKey===inst.groupKey).billing.currency || 'USD') }}</template>
+                    </template>
+                  </div>
+                </div>
+              </label>
+              <span :class="ownerBadgeClass(inst)">{{ (inst.owner?.groupId > 0 && inst.owner?.groupEnabled) ? ('已属：' + inst.owner.groupName) : ownerBadgeText(inst) }}</span>
+            </div>
+          </div>
+
+          <div v-if="wizardModal.form.memberIds.length" class="sub-glass row-between" style="padding:10px 14px;flex-wrap:wrap;gap:8px">
+            <div class="text-sm">
+              已选 <strong>{{ wizardCoverageEstimate.count }}</strong> 台（<strong>{{ wizardCoverageEstimate.uniqueAccs }}</strong> 个独立计费账号）
+              <template v-if="wizardModal.form.mode==='budget'">
+                · 全组月度预算池上限 <strong class="mono">{{ formatMoneyPrecise(wizardCoverageEstimate.totalCap, wizardCoverageEstimate.curr) }} {{ wizardCoverageEstimate.curr }}</strong>
+              </template>
+              <template v-else-if="wizardCoverageEstimate.totalTrafficRemain > 0">
+                · 合计剩余流量池 <strong class="mono">{{ formatGB(wizardCoverageEstimate.totalTrafficRemain) }}</strong>
+              </template>
+            </div>
+            <span v-if="wizardModal.form.mode==='budget'" class="tag" :class="wizardCoverageEstimate.coversFullMonth ? 'tag-live' : 'tag-warn'">
+              按单机典型日耗参考估算可覆盖约 {{ wizardCoverageEstimate.estDays }} 天{{ wizardCoverageEstimate.coversFullMonth ? '（充足覆盖整月）' : '（建议多选 1 个账号）' }}
+            </span>
+          </div>
+
+          <div v-for="(w, wi) in (wizardModal.preflight?.warnings || [])" :key="'ww-'+wi" class="notice notice-warn" style="font-size:12.5px">{{ w }}</div>
+          <div v-if="wizardModal.preflight?.bssChecks?.length" class="stack" style="gap:4px">
+            <div v-for="chk in wizardModal.preflight.bssChecks" :key="chk.scope" class="notice" :class="chk.ok ? 'notice-live' : 'notice-cutoff'" style="padding:7px 10px;font-size:12px">
+              <strong>{{ privacy ? '已选账号' : chk.label }}</strong>：{{ chk.message }}
+            </div>
+          </div>
+        </template>
+
+        <template v-else-if="wizardModal.step === 3">
+          <div class="form-grid">
+            <div class="field"><label class="field-label">新编排组名称</label><input class="input" v-model.trim="wizardModal.form.name" placeholder="例如：国际站三号控费接力池"></div>
+            <div class="field"><label class="field-label">共享域名（可选，切机时自动改解析）</label><input class="input mono" v-model.trim="wizardModal.form.domainRecord" :placeholder="config.Ddns?.domain ? ('hk 或 hk.' + config.Ddns.domain) : 'hk.example.com'"></div>
+
+            <template v-if="wizardModal.form.mode === 'budget'">
+              <div class="field">
+                <div class="row-between">
+                  <label class="field-label">单号月费切换红线</label>
+                  <span class="row" style="gap:4px">
+                    <button v-for="p in (resolvedWizardCurrency==='CNY'?[1,5,10]:[0.40,0.42,0.45])" :key="'wbp-'+p" type="button" class="btn btn-xs" :class="{'btn-primary':wizardModal.form.budgetLimit===p}" @click="wizardModal.form.budgetLimit=p">{{ p }}</button>
+                  </span>
+                </div>
+                <input class="input mono" type="number" min="0.01" step="0.01" v-model.number="wizardModal.form.budgetLimit">
+              </div>
+              <div class="field">
+                <label class="field-label">预算币种与接力方式</label>
+                <div class="row inline-pair" style="gap:6px">
+                  <select class="select" style="flex:0 0 104px;width:104px" v-model="wizardModal.form.budgetCurrency"><option value="">自动 ({{ resolvedWizardCurrency }})</option><option value="USD">USD</option><option value="CNY">CNY</option></select>
+                  <select class="select" v-model="wizardModal.form.budgetStrategy"><option value="relay">接力控费（推荐）</option><option value="equalize">费用均摊</option></select>
+                </div>
+              </div>
+              <template v-if="wizardModal.form.budgetStrategy === 'equalize'">
+                <div class="field"><label class="field-label">均摊切换最小费用差值 ({{ resolvedWizardCurrency }})</label><input class="input mono" type="number" min="0.01" step="0.01" v-model.number="wizardModal.form.budgetDiff"></div>
+                <div class="field"><label class="field-label">均摊整点评估间隔</label><select class="select" v-model.number="wizardModal.form.evalIntervalHours"><option :value="1">每 1 小时</option><option :value="3">每 3 小时</option><option :value="6">每 6 小时</option><option :value="12">每 12 小时</option><option :value="0">实时巡检</option></select></div>
+              </template>
+              <div class="field">
+                <label class="field-label">全员达红线时动作</label>
+                <select class="select" v-model="wizardModal.form.budgetExhaustedAction">
+                  <option value="stop_all">全组停机保预算（推荐）</option>
+                  <option value="keep_lowest">保留最低消费号继续服役</option>
+                </select>
+              </div>
+              <div class="field" style="justify-content:center">
+                <label class="switch"><input type="checkbox" v-model="wizardModal.form.budgetIncludeUnposted"><span class="switch-track"></span><span>保守模式（含未出账在途估算）</span></label>
+              </div>
+            </template>
+
+            <template v-else-if="wizardModal.form.mode === 'balance'">
+              <div class="field"><label class="field-label">账号剩余流量差值阈值 (GB)</label><input class="input mono" type="number" min="0.5" step="0.5" v-model.number="wizardModal.form.balanceDiffGb"></div>
+              <div class="field"><label class="field-label">整点评估间隔</label><select class="select" v-model.number="wizardModal.form.evalIntervalHours"><option :value="1">每 1 小时</option><option :value="3">每 3 小时</option><option :value="6">每 6 小时</option><option :value="12">每 12 小时</option><option :value="0">实时巡检</option></select></div>
+            </template>
+
+            <template v-else-if="wizardModal.form.mode === 'shift' || wizardModal.form.mode === 'failover'">
+              <div class="field"><label class="field-label">排班 / 主备方式</label><select class="select" v-model="wizardModal.form.shiftScheduleType" @change="wizardModal.form.mode = wizardModal.form.shiftScheduleType === 'failover' ? 'failover' : 'shift'"><option value="timetable">一日一轮（自动平摊 24 小时）</option><option value="month">一月一轮（自动平摊 1–31 日）</option><option value="hours">固定小时周期轮换</option><option value="failover">按优先级故障主备高可用（主挂自动切备）</option></select></div>
+              <div v-if="wizardModal.form.shiftScheduleType==='hours'" class="field"><label class="field-label">每轮值班小时数</label><input class="input mono" type="number" min="1" max="168" v-model.number="wizardModal.form.shiftHours"></div>
+            </template>
+
+            <div class="field"><label class="field-label">DNS 缓冲排空 (秒)</label><input class="input mono" type="number" min="0" max="600" v-model.number="wizardModal.form.grace"></div>
+            <div class="field"><label class="field-label">全部不可用备用 IPv4（可选）</label><input class="input mono" v-model.trim="wizardModal.form.fallbackIp" placeholder="留空不切备用 IP"></div>
+          </div>
+
+          <div class="sub-glass stack" style="gap:8px">
+            <label class="switch"><input type="checkbox" v-model="wizardModal.form.applyStopCharging"><span class="switch-track"></span><span>仅为本次选中的按量实例自动设置 <strong>StopCharging（节省停机）</strong>（不修改其他实例）</span></label>
+            <label v-if="wizardModal.form.mode==='budget' && !savedBillingEnabled" class="switch"><input type="checkbox" v-model="wizardModal.form.enableBilling"><span class="switch-track"></span><span>同步开启全局费用中心采集（便于在「云账号」查看官方抹零与明细）</span></label>
+            <label class="switch"><input type="checkbox" v-model="wizardModal.form.enableHealthCheck"><span class="switch-track"></span><span>顺带开启周期性业务探活（端口挂死/IP 阻断自动转移至健康备机）</span></label>
+            <div v-if="wizardModal.form.enableHealthCheck" class="form-grid-3">
+              <div class="field"><label class="field-label">协议</label><select class="select" v-model="wizardModal.form.hcProtocol"><option value="tcp">TCP</option><option value="http">HTTP</option><option value="https">HTTPS</option></select></div>
+              <div class="field"><label class="field-label">业务端口</label><input class="input mono" type="number" min="1" max="65535" v-model.number="wizardModal.form.hcPort"></div>
+              <div v-if="wizardModal.form.hcProtocol!=='tcp'" class="field"><label class="field-label">HTTP 路径</label><input class="input mono" v-model.trim="wizardModal.form.hcPath" placeholder="/"></div>
+              <div class="field"><label class="field-label">连续失败阈值</label><input class="input mono" type="number" min="1" max="10" v-model.number="wizardModal.form.hcFailThreshold"></div>
+            </div>
+          </div>
+
+          <div class="sub-glass row-between" style="padding:10px 14px;flex-wrap:wrap;gap:8px">
+            <div>
+              <div class="fw-600 text-sm">DNS 服务商就绪状态：{{ ddnsConfigured ? '已配置凭据' : '尚未配置 DNS 凭据' }}</div>
+              <div class="text-xs text-muted">{{ dnsTestState.message ? (privacy ? (dnsTestState.ok ? 'DNS 凭据与域名验证通过（隐私模式已隐藏详情）' : '连接验证未通过，请核对凭据与域名') : dnsTestState.message) : '建议创建前点击右侧测试，确保切换共享域名时 100% 可写' }}</div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button v-if="ddnsConfigured" type="button" class="btn btn-xs" :disabled="dnsTestState.busy" @click="testDNSConnection"><sticker name="protect"></sticker>{{ dnsTestState.busy ? '验证中...' : '测试 DNS 连通性' }}</button>
+              <button v-else type="button" class="btn btn-xs" @click="wizardModal.open=false;goConfigureDDNS()">去配置 DNS</button>
+            </div>
+          </div>
+        </template>
+
+        <template v-else-if="wizardModal.step === 4">
+          <div class="sub-glass form-grid">
+            <div><span class="text-xs text-muted">编排组名称与模式</span><div class="fw-700">{{ wizardModal.form.name }} · {{ rotationModeLabel(wizardModal.form.mode) }}</div></div>
+            <div><span class="text-xs text-muted">参轮服务器</span><div class="fw-700">{{ wizardCoverageEstimate.count }} 台（{{ wizardCoverageEstimate.uniqueAccs }} 个独立计费账号）</div></div>
+            <div v-if="wizardModal.form.mode==='budget'"><span class="text-xs text-muted">单号切换红线 / 全组上限</span><div class="mono fw-700">{{ formatMoneyPrecise(wizardModal.form.budgetLimit, wizardCoverageEstimate.curr) }} / 共 {{ formatMoneyPrecise(wizardCoverageEstimate.totalCap, wizardCoverageEstimate.curr) }}</div></div>
+            <div><span class="text-xs text-muted">共享域名与缓冲</span><div class="mono fw-600"><mosaic v-if="privacy && wizardModal.form.domainRecord" :seed="31" label="共享域名已打码"></mosaic><template v-else>{{ wizardModal.form.domainRecord || '未绑定（稍后可补绑）' }}</template> · 缓冲 {{ wizardModal.form.grace }}s</div></div>
+          </div>
+
+          <div v-if="wizardModal.form.mode==='budget'" class="notice notice-warn" style="flex-direction:column;align-items:flex-start;gap:4px;font-size:12.5px">
+            <strong>关于阿里云国际站 0.50 USD 参考线与官方抹零的客观说明</strong>
+            <span>1. 阿里云官方文档仅明文定义 <code>0.01</code> 精度截尾抹零（<code>RoundDownDiscount</code>），<strong>从未承诺月账单低于 0.50 USD 必定免单</strong>；社区实测中的小额免扣会随平台结算与风控策略调整而失效。</span>
+            <span>2. 本功能核心价值在于<strong>把每个账号的月消费严格锁死在您的红线内并自动多号无感接力</strong>——默认推荐设为 <code>0.40–0.45 USD</code> 抵消 1–3 小时出账延迟，配合 <code>StopCharging</code> 省钱停机与月底隐形扣费体检，即使不抹零也能精准防超支。</span>
+          </div>
+
+          <div class="notice notice-live" style="font-size:12.5px">
+            <span>安全确认：将全新创建「{{ wizardModal.form.name }}」，<strong>绝不修改任何既有编排组</strong>。如想先观察系统决策而不真正开关机，可点击下方「先以模拟预演创建」。</span>
+          </div>
+        </template>
+      </div>
+      <div class="modal-foot">
+        <button v-if="wizardModal.step > 1" class="btn" @click="wizardModal.step--"><sticker name="back"></sticker>上一步</button>
+        <button class="btn" @click="wizardModal.open = false">取消</button>
+        <button v-if="wizardModal.step < 4" class="btn btn-primary" :disabled="wizardModal.step===2 && (!wizardModal.form.memberIds.length || wizardModal.preflighting || wizardModal.preflight?.occupiedCount > 0)" @click="wizardNextStep">{{ wizardModal.step===2 && wizardModal.preflighting ? '预检中...' : '下一步' }}<sticker name="next"></sticker></button>
+        <template v-else>
+          <button class="btn" :disabled="wizardModal.busy" @click="submitRotationWizard(true)"><sticker name="search"></sticker>先以模拟预演创建</button>
+          <button class="btn btn-primary" :disabled="wizardModal.busy" @click="submitRotationWizard(false)"><sticker name="save"></sticker>{{ wizardModal.busy ? '创建中...' : '立即创建并启用' }}</button>
+        </template>
       </div>
     </div>
   </div>
@@ -2091,8 +2575,16 @@ docker compose pull && docker compose up -d</div>
         </div>
 
         <div class="sub-glass form-grid">
-          <div class="field"><label class="field-label">余额低告警阈值（0 关闭）</label><input class="input mono" type="number" min="0" step="1" v-model.number="accountModal.form.balanceAlertThreshold"></div>
-          <div class="field"><label class="field-label">月度消费预算上限（0 关闭）</label><input class="input mono" type="number" min="0" step="1" v-model.number="accountModal.form.monthlyBudgetLimit"></div>
+          <div class="field"><label class="field-label">余额低告警阈值（0 关闭）</label><input class="input mono" type="number" min="0" step="0.01" v-model.number="accountModal.form.balanceAlertThreshold"></div>
+          <div class="field">
+            <div class="row-between">
+              <label class="field-label">月度消费预算上限（0 关闭，支持小数）</label>
+              <span class="row" style="gap:4px">
+                <button v-for="p in (accountModal.form.siteType==='international'?[0.42,0.45,1]:[1,5,10])" :key="'mb-'+p" type="button" class="btn btn-xs" @click="accountModal.form.monthlyBudgetLimit=p">{{ p }}</button>
+              </span>
+            </div>
+            <input class="input mono" type="number" min="0" step="0.01" v-model.number="accountModal.form.monthlyBudgetLimit">
+          </div>
           <div class="field"><label class="field-label">超预算动作</label><select class="select" v-model="accountModal.form.budgetAction"><option value="notify_only">仅发送预算告警</option><option value="stop_and_notify">停机该账号组实例</option><option v-if="['unbind_eip_and_notify','block_sg_and_notify'].includes(accountModal.form.budgetAction)" :value="accountModal.form.budgetAction">旧网络策略（仅提醒，需重新选择）</option><option value="budget_unbind_eip">解绑已核实的 EIP 并通知</option><option value="budget_block_sg">独占安全组拦截出站并通知</option></select></div>
           <div class="field" style="justify-content:center"><label class="switch"><input type="checkbox" v-model="accountModal.form.budgetExtrapolate"><span class="switch-track"></span><span>按月度线性外推预测超支</span></label></div>
         </div>
@@ -2106,23 +2598,37 @@ docker compose pull && docker compose up -d</div>
 
   </template>
   <div v-if="billingModal.open" class="modal-scrim bill-sheet" @click.self="billingModal.open = false">
-    <div role="dialog" aria-modal="true" class="modal-box lg">
+    <div role="dialog" aria-modal="true" class="modal-box lg" @click.capture="protectClick">
       <div class="modal-head">
         <div>
-          <h3 class="modal-title">账单明细：<mosaic v-if="privacy" :seed="8" label="隐私内容已打码"></mosaic><template v-else>{{ billingModal.acc?.remark || billingModal.acc?.AccessKeyId }}</template></h3>
+          <h3 class="modal-title">账单明细：<mosaic v-if="privacy" :seed="8" label="隐私内容已打码"></mosaic><template v-else>{{ billingModalAcc?.remark || billingModalAcc?.AccessKeyId }}</template></h3>
           <div class="meta-inline" v-if="billingModal.data"><span class="mono">{{ billingModal.data.from }} 至 {{ billingModal.data.to }}</span><span>合计 <strong class="mono">{{ formatBillingAmount(billingModal.data.total, billingModal.data.currency) }}</strong></span></div>
         </div>
         <div class="row">
           <div class="seg-group">
-            <button class="seg-btn" :class="{ active: billingModal.days === 7 }" @click="openBillingDetails(billingModal.acc, 7)">近 7 天</button>
-            <button class="seg-btn" :class="{ active: billingModal.days === 14 }" @click="openBillingDetails(billingModal.acc, 14)">近 14 天</button>
-            <button class="seg-btn" :class="{ active: billingModal.days === 30 }" @click="openBillingDetails(billingModal.acc, 30)">近 30 天</button>
+            <button data-share-safe class="seg-btn" :class="{ active: billingModal.days === 7 }" @click="openBillingDetails(billingModalAcc, 7)">近 7 天</button>
+            <button data-share-safe class="seg-btn" :class="{ active: billingModal.days === 14 }" @click="openBillingDetails(billingModalAcc, 14)">近 14 天</button>
+            <button data-share-safe class="seg-btn" :class="{ active: billingModal.days === 30 }" @click="openBillingDetails(billingModalAcc, 30)">近 30 天</button>
           </div>
           <button class="mask-switch" :aria-pressed="privacy" @click="togglePrivacy"><sticker :name="privacy?'reveal':'privacy'"></sticker>{{privacy?'取消打码':'一键打码'}}</button>
-          <button class="btn btn-ghost btn-xs" @click="billingModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+          <button data-share-safe class="btn btn-ghost btn-xs" @click="billingModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
         </div>
       </div>
-      <div class="modal-body">
+      <div class="modal-body stack">
+        <div v-if="billingModalAcc?.billing?.enabled" class="sub-glass bill-overview-strip">
+          <div><span class="text-xs text-muted">本月税前应付</span><strong class="mono">{{ formatMoneyPrecise(billingModalAcc.billing.monthly_cost, billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) }}</strong></div>
+          <div><span class="text-xs text-muted">目录折前</span><strong class="mono">{{ billingModalAcc.billing.pretax_gross != null ? formatMoneyPrecise(billingModalAcc.billing.pretax_gross, billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) : '—' }}</strong></div>
+          <div><span class="text-xs text-muted">优惠与代金券</span><strong class="mono">{{ (billingModalAcc.billing.invoice_discount || billingModalAcc.billing.deducted_by_coupons) ? formatMoneyPrecise((Number(billingModalAcc.billing.invoice_discount)||0)+(Number(billingModalAcc.billing.deducted_by_coupons)||0), billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) : '—' }}</strong></div>
+          <div><span class="text-xs text-muted">官方抹零</span><strong class="mono">{{ formatMoneyPrecise(billingModalAcc.billing.round_down_discount || 0, billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) }}</strong></div>
+          <div><span class="text-xs text-muted">已付 / 待付</span><strong class="mono">{{ formatMoneyPrecise(billingModalAcc.billing.payment_amount || 0, billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) }} / {{ formatMoneyPrecise(billingModalAcc.billing.outstanding_amount || 0, billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) }}</strong></div>
+          <div class="bill-overview-action">
+            <button type="button" class="btn btn-xs" :disabled="refreshingBilling" @click="refreshAllBilling(billingModalAcc.groupKey)"><sticker name="sync"></sticker>{{ refreshingBilling ? '刷新中...' : '刷新总览' }}</button>
+          </div>
+          <div v-if="billingModalAcc.billing.by_product && Object.keys(billingModalAcc.billing.by_product).length" class="filter-wrap" style="grid-column:1/-1;gap:6px;padding-top:4px;border-top:1px solid var(--border)">
+            <span class="text-xs text-muted">产品构成：</span>
+            <span v-for="(amt, cat) in billingModalAcc.billing.by_product" :key="cat" class="tag tag-muted mono">{{ cat }} {{ formatMoneyPrecise(amt, billingModalAcc.billing.cost_currency || billingModalAcc.billing.currency) }}</span>
+          </div>
+        </div>
         <div v-if="billingModal.loading" class="empty-box">查询阿里云 BSS 账单明细中...</div>
         <div v-else-if="billingModal.error" class="notice notice-cutoff">{{privacy?'数据暂不可用':billingModal.error}}</div>
         <div v-else-if="!billingGroupedDays.length" class="empty-box">所选区间暂无账单记录</div>

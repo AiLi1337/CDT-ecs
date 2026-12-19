@@ -776,6 +776,8 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.getEIPReplace(w, r, data)
 	case "rollback_eip_replace":
 		s.rollbackEIPReplace(w, data)
+	case "retry_eip_replace":
+		s.retryEIPReplace(w, data)
 	case "release_old_eip":
 		s.releaseOldEIP(w, data)
 	case "get_keepalives":
@@ -790,6 +792,30 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.reorderInstances(w, data)
 	case "balance_rotation_group":
 		s.balanceRotationGroup(w, data)
+	case "budget_rotation_group":
+		s.budgetRotationGroup(w, data)
+	case "probe_rotation_health":
+		s.probeRotationHealth(w, r, data)
+	case "rotation_wizard_preflight":
+		s.rotationWizardPreflight(w, r, data)
+	case "apply_rotation_wizard":
+		s.applyRotationWizard(w, data)
+	case "refresh_billing":
+		s.refreshBilling(w, r, data)
+	case "scan_orphan_resources":
+		s.scanOrphanResources(w, r)
+	case "cleanup_orphan_resource":
+		s.cleanupOrphanResource(w, r, data)
+	case "test_dns_connection":
+		s.testDNSConnection(w, r, data)
+	case "batch_instance_action":
+		s.batchInstanceAction(w, r, data)
+	case "list_passkeys":
+		s.listPasskeys(w)
+	case "rename_passkey":
+		s.renamePasskey(w, data)
+	case "delete_passkey":
+		s.deletePasskey(w, data)
 	case "get_dns_records":
 		s.getDNSRecords(w)
 	case "save_dns_record":
@@ -948,11 +974,16 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 
 func attachMonthlyCost(billing, cached map[string]any, site string) {
 	// An old default CNY in an international bill is ambiguous until refreshed.
-	if site == "international" && cached["currency"] == "CNY" && cached["cost_currency"] == nil {
+	if app.NormalizeSiteType(site) == "international" && cached["currency"] == "CNY" && cached["cost_currency"] == nil {
 		return
 	}
 	billing["monthly_cost"] = cached["monthly_cost"]
 	billing["cost_currency"] = cached["currency"]
+	for _, k := range []string{"pretax_gross", "invoice_discount", "deducted_by_coupons", "round_down_discount", "pretax_amount", "after_tax_amount", "payment_amount", "outstanding_amount", "by_product", "fetched_at"} {
+		if v, ok := cached[k]; ok && v != nil {
+			billing[k] = v
+		}
+	}
 }
 
 func (s *Server) config(w http.ResponseWriter) {
@@ -1038,7 +1069,7 @@ func (s *Server) config(w http.ResponseWriter) {
 		scope := "instance"
 		var billing map[string]any
 		cycle := app.BillingNow(time.Now()).Format("2006-01")
-		bssScope := g.AccessKeyID + "|" + g.SiteType
+		bssScope := app.BillingScopeKey(g.AccessKeyID, g.SiteType)
 		if m != nil {
 			used, count, updated, trafficStatus, trafficMessage = m.used, m.count, m.updated, m.status, m.message
 			scope = trafficScope(trafficStatus)
@@ -1104,11 +1135,11 @@ func (s *Server) config(w http.ResponseWriter) {
 			}
 		}
 		if billing == nil {
-			billing = map[string]any{"monthly_cost": nil, "balance": nil, "currency": map[bool]string{true: "USD", false: "CNY"}[g.SiteType == "international"], "last_updated": nil}
+			billing = map[string]any{"monthly_cost": nil, "balance": nil, "currency": map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(g.SiteType) == "international"], "last_updated": nil}
 		}
 		billing["enabled"] = settings["enable_billing"] == "1"
 		if billing["currency"] == nil || billing["currency"] == "" {
-			billing["currency"] = map[bool]string{true: "USD", false: "CNY"}[g.SiteType == "international"]
+			billing["currency"] = map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(g.SiteType) == "international"]
 		}
 		if billing["enabled"] == true && (billing["monthly_cost"] == nil || billing["balance"] == nil) {
 			billing["error"] = "部分费用数据暂未获取或已过期，后台将自动重试"
@@ -1202,7 +1233,7 @@ func (s *Server) billDetails(w http.ResponseWriter, r *http.Request, data map[st
 		return
 	}
 
-	now := time.Now()
+	now := app.BillingNow(time.Now())
 	cycle := stringValue(data["billing_cycle"])
 	if _, err := time.Parse("2006-01", cycle); err != nil {
 		cycle = now.Format("2006-01")
@@ -1241,11 +1272,11 @@ func (s *Server) billDetails(w http.ResponseWriter, r *http.Request, data map[st
 			groupAccounts = append(groupAccounts, account)
 		}
 	}
-	if len(groupAccounts) == 0 {
-		s.error(w, http.StatusNotFound, "账号组下没有可查询账单的实例")
+	if len(groupAccounts) == 0 && group.AccessKeyID == "" {
+		s.error(w, http.StatusNotFound, "账号组不存在或缺少查询账单的凭据")
 		return
 	}
-	if group.AccessKeyID == "" {
+	if group.AccessKeyID == "" && len(groupAccounts) > 0 {
 		group.AccessKeyID = groupAccounts[0].AccessKeyID
 		group.AccessKeySecret = groupAccounts[0].AccessKeySecret
 		group.RegionID = groupAccounts[0].RegionID
@@ -1269,15 +1300,22 @@ func (s *Server) billDetails(w http.ResponseWriter, r *http.Request, data map[st
 
 	items := make([]cloud.BillingDetail, 0)
 	currency := "CNY"
-	if group.SiteType == "international" {
+	if app.NormalizeSiteType(group.SiteType) == "international" {
 		currency = "USD"
 	}
 	lastUpdated := ""
-	cacheAccountID := groupAccounts[0].ID
+	var cacheAccountID int64
+	if len(groupAccounts) > 0 {
+		cacheAccountID = groupAccounts[0].ID
+	}
+	scopeKey := app.BillingScopeKey(group.AccessKeyID, group.SiteType)
 	for _, billDate := range dates {
 		billCycle := billDate[:7]
 		var details []cloud.BillingDetail
-		cached, cacheOK := s.Store.GetBillingCache(cacheAccountID, billingDetailCacheType, billDate, 6*time.Hour)
+		cached, cacheOK := s.Store.GetSharedBillingCache(scopeKey, billingDetailCacheType, billDate, 6*time.Hour)
+		if !cacheOK && cacheAccountID > 0 {
+			cached, cacheOK = s.Store.GetBillingCache(cacheAccountID, billingDetailCacheType, billDate, 6*time.Hour)
+		}
 		if cacheOK {
 			details, err = decodeBillingDetails(cached["items"])
 			if err != nil {
@@ -1298,12 +1336,16 @@ func (s *Server) billDetails(w http.ResponseWriter, r *http.Request, data map[st
 			if len(details) > 0 && details[0].Currency != "" {
 				currency = details[0].Currency
 			}
-			updatedAt := time.Now().Format("2006-01-02 15:04:05")
-			_ = s.Store.SetBillingCache(cacheAccountID, billingDetailCacheType, billDate, map[string]any{
+			updatedAt := app.BillingNow(time.Now()).Format("2006-01-02 15:04:05")
+			cachePayload := map[string]any{
 				"items":      details,
 				"currency":   currency,
 				"updated_at": updatedAt,
-			})
+			}
+			_ = s.Store.SetSharedBillingCache(scopeKey, billingDetailCacheType, billDate, cachePayload)
+			if cacheAccountID > 0 {
+				_ = s.Store.SetBillingCache(cacheAccountID, billingDetailCacheType, billDate, cachePayload)
+			}
 			lastUpdated = laterTimestamp(lastUpdated, updatedAt)
 		}
 		if len(details) > 0 && s.Store.GetSetting("cost_history", "0") != "1" && s.Store.GetSetting("cost_alerts", "0") != "1" {
@@ -1850,6 +1892,10 @@ func (s *Server) saveConfigWithSession(data map[string]any, currentSessionID str
 		updates["public_url"] = normalizedPublicURL
 	}
 	s.Store.ActionMu.Lock()
+	if !passwordLoginEnabled && s.Store.PasskeyCount() == 0 {
+		s.Store.ActionMu.Unlock()
+		return fmt.Errorf("关闭密码登录前请先设置至少一个 Passkey")
+	}
 	settingsErr := s.Store.SetSettings(updates)
 	s.Store.ActionMu.Unlock()
 	if settingsErr != nil {
@@ -2582,6 +2628,10 @@ func (s *Server) control(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 409, "云端实例不存在，正在等待全量对账确认")
 		return
 	}
+	if a.InstanceStatus == "Releasing" || s.Store.AccountHasCriticalEIPSwitch(a.ID) {
+		s.error(w, 409, "实例正在释放或更换公网 IP，暂不支持此操作")
+		return
+	}
 	action := stringValue(data["action"])
 	if action != "start" && action != "stop" {
 		s.error(w, 400, "无效的操作类型")
@@ -2598,6 +2648,7 @@ func (s *Server) control(w http.ResponseWriter, data map[string]any) {
 	if action == "start" {
 		err = client.StartInstance(rctx(), a.RegionID, a.InstanceID)
 		if err == nil {
+			_ = s.Store.ClearTrafficStop(*a)
 			_ = s.Store.SetSetting(fmt.Sprintf("dns_verify_pending_%d", id), "1")
 			_ = s.Store.SetSetting(fmt.Sprintf("quiet_window_%d", id), "")
 			go func(acc app.Account) {
@@ -2677,6 +2728,14 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 		s.error(w, 409, "云端实例不存在，无法更换公网 IP")
 		return
 	}
+	if a.InstanceStatus == "Releasing" {
+		s.error(w, 409, "实例正在释放中，无法更换公网 IP")
+		return
+	}
+	if a.SoftBreakerState != "" {
+		s.error(w, 409, "实例当前处于软熔断保护中，请先恢复网络后再更换公网 IP")
+		return
+	}
 	if s.Store.AccountHasCriticalEIPSwitch(id) {
 		s.error(w, 409, "该实例正在执行更换 IP 任务，请等待完成后再操作")
 		return
@@ -2746,11 +2805,11 @@ func (s *Server) replaceIP(w http.ResponseWriter, data map[string]any) {
 	}
 	a.PublicIP, a.EIPAllocationID, a.EIPAddress, a.EIPManaged = ip, alloc, ip, true
 	s.Store.AddLog("info", a.InstanceID+" 更换公网地址 "+oldIP+" → "+ip)
-	// Immediately sync DDNS so Cloudflare points to the new IP right away.
+	// Immediately sync DDNS and any explicit bound DNS records so DNS points to the new IP right away.
 	if s.Store.GetSetting("ddns_enabled", "0") == "1" {
 		_ = s.Store.SetSetting("last_ddns_reconcile", "0")
-		go s.helperWorker().SyncDDNSForAccount(rctx(), *a)
 	}
+	go s.helperWorker().SyncDDNSForAccount(rctx(), *a)
 	go s.dispatchEvent(rctx(), notify.Event{Title: "公网 IP 已更换", Summary: fmt.Sprintf("%s 的公网 IP 已更换", accountDisplay(*a)), AccountID: accountDisplay(*a), Text: fmt.Sprintf("【ECS 控制台】公网 IP 已更换\n实例: %s\n旧 IP: %s\n新 IP: %s\n区域: %s", accountDisplay(*a), oldIP, ip, a.RegionID), Fields: map[string]string{"old_ip": oldIP, "new_ip": ip, "instance_id": a.InstanceID}})
 	s.json(w, 200, map[string]any{"success": true, "message": "公网 IP 已更换，DDNS 将同步更新", "data": map[string]any{"publicIp": ip, "publicIpMode": "eip", "eipAllocationId": alloc, "eipAddress": ip, "internetMaxBandwidthOut": a.InternetBandwidth}})
 }
@@ -2832,9 +2891,19 @@ func (s *Server) refreshAccount(w http.ResponseWriter, data map[string]any) {
 		a.ProtectionSuspended = true
 		a.ProtectionSuspendReason = "traffic_api_error"
 	}
+	if cdtTraffic, cdtErr := client.GetTraffic(rctx(), a.RegionID); cdtErr == nil && cdtTraffic >= 0 && !math.IsNaN(cdtTraffic) && !math.IsInf(cdtTraffic, 0) {
+		if scope := s.Store.PoolKeyForAccount(*a); scope != "" {
+			_ = s.Store.SetSharedBillingCache(scope, "cdt_traffic", month, map[string]any{"traffic": cdtTraffic})
+		}
+		_ = s.Store.SetBillingCache(a.ID, "cdt_traffic", month, map[string]any{"traffic": cdtTraffic})
+		_ = s.Store.SetBillingCache(a.ID, "cdt_protection", month, map[string]any{"traffic": cdtTraffic})
+		if metricErr != nil {
+			a.ProtectionSuspended, a.ProtectionSuspendReason = false, ""
+		}
+	}
 	var billingErr error
 	if s.Store.GetSetting("enable_billing", "0") == "1" {
-		scopeKey := a.AccessKeyID + "|" + a.SiteType
+		scopeKey := app.BillingScopeKey(a.AccessKeyID, a.SiteType)
 		if billingClient, ok := client.(cloud.BillingClient); ok {
 			if cached, ok := s.Store.GetSharedBillingCache(scopeKey, "balance", "", 6*time.Hour); ok {
 				_ = s.Store.SetBillingCache(a.ID, "balance", "", cached)
@@ -2850,7 +2919,16 @@ func (s *Server) refreshAccount(w http.ResponseWriter, data map[string]any) {
 			if cached, ok := s.Store.GetSharedBillingCache(scopeKey, "bill_overview", month, 6*time.Hour); ok {
 				_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, cached)
 			} else if _, cacheOK := s.Store.GetBillingCache(a.ID, "bill_overview", month, 6*time.Hour); !cacheOK {
-				if total, currency, err := billingClient.GetBillOverview(rctx(), a.SiteType, month); err == nil {
+				if sc, ok := client.(cloud.BillOverviewSummaryClient); ok {
+					if summary, err := sc.GetBillOverviewSummary(rctx(), a.SiteType, month); err == nil && summary != nil {
+						payload := worker.BillingOverviewCachePayload(summary)
+						_ = s.Store.SetSharedBillingCache(scopeKey, "bill_overview", month, payload)
+						_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, payload)
+					} else if err != nil {
+						billingErr = err
+						_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, map[string]any{"error": err.Error()})
+					}
+				} else if total, currency, err := billingClient.GetBillOverview(rctx(), a.SiteType, month); err == nil {
 					_ = s.Store.SetSharedBillingCache(scopeKey, "bill_overview", month, map[string]any{"monthly_cost": total, "currency": currency, "cost_currency": currency})
 					_ = s.Store.SetBillingCache(a.ID, "bill_overview", month, map[string]any{"monthly_cost": total, "currency": currency, "cost_currency": currency})
 				} else {
@@ -3366,7 +3444,7 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 }
 func (s *Server) mutating(a string) bool {
 	switch a {
-	case "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "consume_ecs_create_task", "fetch_instances", "test_account", "preview_ecs_create", "get_bill_details", "get_vnc_url", "get_ecs_disk_options", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "create_backup", "restore_backup", "create_probe_token", "set_probe_mode", "delete_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now":
+	case "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "consume_ecs_create_task", "fetch_instances", "test_account", "preview_ecs_create", "get_bill_details", "get_vnc_url", "get_ecs_disk_options", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "rename_passkey", "delete_passkey", "create_backup", "restore_backup", "create_probe_token", "set_probe_mode", "delete_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "budget_rotation_group", "probe_rotation_health", "rotation_wizard_preflight", "apply_rotation_wizard", "refresh_billing", "scan_orphan_resources", "cleanup_orphan_resource", "test_dns_connection", "batch_instance_action", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "retry_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now":
 		return true
 	}
 	return false
@@ -3629,6 +3707,14 @@ func number(v any, fallback int) int {
 		return int(n)
 	case int:
 		return n
+	case int64:
+		return int(n)
+	case int32:
+		return int(n)
+	case uint:
+		return int(n)
+	case uint64:
+		return int(n)
 	case string:
 		i, e := strconv.Atoi(n)
 		if e == nil {

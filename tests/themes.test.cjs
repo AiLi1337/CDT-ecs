@@ -10,9 +10,9 @@ const Dashboard = require('../static/js/dashboard.js');
 
 const h = (tag, attrs, children) => ({ tag, attrs: attrs || {}, children: children || [] });
 
-test('all 8 themes have local metadata-clean compressed assets and distinct palettes', () => {
+test('all 11 themes have local metadata-clean compressed assets and distinct palettes', () => {
   const root = path.resolve(__dirname, '..');
-  const expected = ['classic', 'minimal', 'tech', 'flat', 'apple', 'aurora', 'cyber', 'inkgold'];
+  const expected = ['classic', 'minimal', 'tech', 'flat', 'apple', 'aurora', 'cyber', 'inkgold', 'botanical', 'oceanic', 'sakura'];
   assert.deepEqual(Themes.THEMES.map((t) => t.id), expected);
 
   let customAssetBytes = 0;
@@ -22,6 +22,18 @@ test('all 8 themes have local metadata-clean compressed assets and distinct pale
     const hp = path.join(root, t.hero);
     assert.ok(fs.existsSync(lp), `missing logo for ${t.id}: ${t.logo}`);
     assert.ok(fs.existsSync(hp), `missing hero for ${t.id}: ${t.hero}`);
+    for (const filePath of [lp, hp]) {
+      const buf = fs.readFileSync(filePath);
+      assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', `invalid RIFF header: ${filePath}`);
+      assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', `invalid WEBP header: ${filePath}`);
+      let pos = 12;
+      while (pos + 8 <= buf.length) {
+        const cc = buf.subarray(pos, pos + 4).toString('ascii');
+        const sz = buf.readUInt32LE(pos + 4);
+        assert.ok(!['EXIF', 'XMP ', 'ICCP'].includes(cc), `unstripped metadata chunk ${cc} in ${filePath}`);
+        pos += 8 + sz + (sz & 1);
+      }
+    }
     if (t.id !== 'classic') {
       customAssetBytes += fs.statSync(lp).size + fs.statSync(hp).size;
     }
@@ -31,14 +43,14 @@ test('all 8 themes have local metadata-clean compressed assets and distinct pale
   for (const id of expected) assert.equal(Themes.normalizeStyle(id), id);
 });
 
-test('all 7 custom themes render completely distinct non-Umaru vector icon sets', () => {
+test('all 10 custom themes render completely distinct non-Umaru vector icon sets', () => {
   const root = path.resolve(__dirname, '..');
   const html = fs.readFileSync(path.join(root, 'template.html'), 'utf8');
   const window = { Vue: { h }, ECSThemes: Themes, ECSDashboard: Dashboard };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'static/js/stickers.js'), 'utf8'), { window });
 
   const stickerNames = [...new Set([...html.matchAll(/<sticker\s+name="([^"]+)"/g)].map((m) => m[1]))];
-  const nonClassic = ['minimal', 'tech', 'flat', 'apple', 'aurora', 'cyber', 'inkgold'];
+  const nonClassic = ['minimal', 'tech', 'flat', 'apple', 'aurora', 'cyber', 'inkgold', 'botanical', 'oceanic', 'sakura'];
 
   for (const name of stickerNames) {
     const rendered = nonClassic.map((style) => {
@@ -48,12 +60,12 @@ test('all 7 custom themes render completely distinct non-Umaru vector icon sets'
       assert.equal(vnode.children[0].tag, 'svg');
       return json;
     });
-    assert.equal(new Set(rendered).size, 7, `sticker "${name}" must be distinct across all 7 custom themes`);
+    assert.equal(new Set(rendered).size, 10, `sticker "${name}" must be distinct across all 10 custom themes`);
   }
 
   for (const navItem of Dashboard.nav) {
     const navRendered = nonClassic.map((style) => JSON.stringify(Themes.renderIconByTheme(h, style, navItem.id, true)));
-    assert.equal(new Set(navRendered).size, 7, `nav icon "${navItem.id}" must be distinct across all 7 custom themes`);
+    assert.equal(new Set(navRendered).size, 10, `nav icon "${navItem.id}" must be distinct across all 10 custom themes`);
   }
 });
 

@@ -39,9 +39,10 @@ func (w *Worker) preview(a app.Account, over bool, now time.Time) {
 			on = on && a.ScheduleStartEnabled
 			off = off && a.ScheduleStopEnabled
 		default:
-			if weekdayAllowed(a.ScheduleWeekdays, now.Weekday()) {
-				on = a.ScheduleStartEnabled && scheduleDue(now, a.StartTime, a.ScheduleLastStartDate)
-				off = a.ScheduleStopEnabled && scheduleDue(now, a.StopTime, a.ScheduleLastStopDate)
+			bj := app.BillingNow(now)
+			if weekdayAllowed(a.ScheduleWeekdays, bj.Weekday()) {
+				on = a.ScheduleStartEnabled && scheduleDue(bj, a.StartTime, a.ScheduleLastStartDate)
+				off = a.ScheduleStopEnabled && scheduleDue(bj, a.StopTime, a.ScheduleLastStopDate)
 			}
 		}
 		if off && a.InstanceStatus == "Running" {
@@ -149,7 +150,9 @@ func (w *Worker) recordReading(ctx context.Context, a app.Account, reading Traff
 			rate = p.LastRateBps / 1e6
 		}
 	}
-	o.LastGood = at
+	if at > 0 {
+		o.LastGood = at
+	}
 	var last store.Point
 	if len(o.Window) > 0 {
 		last = o.Window[len(o.Window)-1]
@@ -304,8 +307,27 @@ func (w *Worker) confirm(ctx context.Context, a app.Account, c cloud.Client, use
 	}
 	if source == "探针" {
 		sampleAt = 0
-		if p, _ := w.Store.GetProbeByAccount(a.ID); p != nil && p.Enabled && p.Online && p.BillingMonth == month {
+		if p, _ := w.Store.GetProbeByAccount(a.ID); p != nil && p.Enabled && p.BillingMonth == month && recent(p.LastReportAt) {
 			sampleAt = p.LastReportAt
+		}
+		// Shared CDT pool: also accept fresh probe evidence reported by any sibling in the same pool,
+		// so non-probed peer instances in the pool are stopped together when the pool crosses threshold.
+		if poolKey := w.poolID(a); poolKey != "" {
+			if probes, err := w.Store.ListProbes(); err == nil && len(probes) > 0 {
+				if all, aErr := w.Store.LoadAccounts(false); aErr == nil {
+					peerIDs := map[int64]bool{a.ID: true}
+					for _, sib := range all {
+						if sib.CloudPresence != "missing" && !w.Store.Fixed(sib.ID) && w.poolID(sib) == poolKey {
+							peerIDs[sib.ID] = true
+						}
+					}
+					for _, p := range probes {
+						if peerIDs[p.AccountID] && p.Enabled && p.BillingMonth == month && recent(p.LastReportAt) && p.LastReportAt > sampleAt {
+							sampleAt = p.LastReportAt
+						}
+					}
+				}
+			}
 		}
 		verifiedSample = recent(sampleAt)
 	}

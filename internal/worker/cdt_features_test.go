@@ -40,14 +40,16 @@ type cdtMockCloud struct {
 	instStatus         map[string]string
 	instStoppedMode    map[string]string
 	instPublicIP       map[string]string
+	cdtTrafficByRegion map[string]float64
 }
 
 func newCDTMockCloud() *cdtMockCloud {
 	return &cdtMockCloud{
-		startErrFor:     map[string]error{},
-		instStatus:      map[string]string{},
-		instStoppedMode: map[string]string{},
-		instPublicIP:    map[string]string{},
+		startErrFor:        map[string]error{},
+		instStatus:         map[string]string{},
+		instStoppedMode:    map[string]string{},
+		instPublicIP:       map[string]string{},
+		cdtTrafficByRegion: map[string]float64{},
 	}
 }
 
@@ -186,6 +188,14 @@ func (m *cdtMockCloud) BlockSecurityGroupEgress(ctx context.Context, region, sgI
 }
 func (m *cdtMockCloud) UnblockSecurityGroupEgress(ctx context.Context, region, sgID string) error {
 	return nil
+}
+func (m *cdtMockCloud) GetTraffic(ctx context.Context, region string) (float64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.cdtTrafficByRegion[region]; ok {
+		return v, nil
+	}
+	return 0, cloud.ErrMetricNoData
 }
 
 func setupTestDDNS(t *testing.T, st *store.Store) {
@@ -835,4 +845,224 @@ func TestProbeServiceBlocksMetadataAndCGNAT(t *testing.T) {
 			t.Fatalf("expected probeService to reject %s before dialing, got %v", blocked, err)
 		}
 	}
+}
+
+func TestRotationSharedDNSWorksWithCredentialsWithoutGlobalAutoDDNS(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Configure DNS provider credentials & domain, leaving global auto-DDNS switch OFF (ddns_enabled=0)!
+	_ = st.SetSetting("ddns_enabled", "0")
+	_ = st.SetSetting("ddns_domain", "example.com")
+	_ = st.SetSetting("ddns_provider", "cloudflare")
+	sealed, err := st.Seal("cf-token-valid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.SetSetting("ddns_cf_token", sealed)
+
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID: "AK-D1", AccessKeySecret: "sec", RegionID: "cn-hongkong",
+		InstanceID: "i-ddns-1", InstanceName: "hk-a", GroupKey: "gd-1",
+		MaxTraffic: 200, TrafficUsed: 50, PublicIP: "203.0.113.11", InstanceStatus: "Running", CloudPresence: "present",
+	})
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID: "AK-D2", AccessKeySecret: "sec", RegionID: "cn-hongkong",
+		InstanceID: "i-ddns-2", InstanceName: "hk-b", GroupKey: "gd-2",
+		MaxTraffic: 200, TrafficUsed: 10, PublicIP: "203.0.113.12", InstanceStatus: "Running", CloudPresence: "present",
+	})
+	accs, _ := st.LoadAccounts(false)
+	a1, a2 := accs[0], accs[1]
+
+	rg, err := st.SaveRotationGroup(app.RotationGroup{
+		Name: "Bal-DDNS", Mode: "balance", Enabled: true,
+		BalanceDiffGB: 5, DomainRecord: "hk",
+		Members: []app.RotationMember{
+			{AccountID: a1.ID, Priority: 1, OffAction: "stop"},
+			{AccountID: a2.ID, Priority: 2, OffAction: "stop"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveRotationGroup: %v", err)
+	}
+	_ = st.UpdateRotationActive(rg.ID, a1.ID, "init", time.Now())
+
+	mock := newCDTMockCloud()
+	mock.instPublicIP[a1.InstanceID] = a1.PublicIP
+	mock.instPublicIP[a2.InstanceID] = a2.PublicIP
+
+	var synced []string
+	w := &Worker{
+		Store: st,
+		Cloud: mock,
+		SyncDNSFunc: func(ctx context.Context, name string, ips []string, proxy bool) error {
+			synced = append(synced, name+"="+strings.Join(ips, ","))
+			return nil
+		},
+	}
+
+	// Must succeed even with ddns_enabled=0 because DNS provider credentials are configured!
+	note, err := w.BalanceRotationNow(context.Background(), rg.ID)
+	if err != nil {
+		t.Fatalf("BalanceRotationNow should succeed when provider credentials are ready even if ddns_enabled=0, got: %v", err)
+	}
+	if len(synced) == 0 || synced[0] != "hk.example.com=203.0.113.12" {
+		t.Fatalf("expected hk.example.com synced to 203.0.113.12, got synced=%v note=%q", synced, note)
+	}
+
+	// Clearing credentials with ddns_enabled=0 must return a clear credential setup error.
+	_ = st.SetSetting("ddns_cf_token", "")
+	w.SyncDNSFunc = nil
+	if _, err := w.BalanceRotationNow(context.Background(), rg.ID); err == nil || !strings.Contains(err.Error(), "凭据") {
+		t.Fatalf("expected credential error when token missing, got: %v", err)
+	}
+}
+
+func TestBalanceUsesAccountPoolRemainingTraffic(t *testing.T) {
+	t.Run("mixed quotas pick higher account remaining traffic instead of lower used", func(t *testing.T) {
+		st, err := store.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		// Mainland account: 20 GB quota, 5 GB used -> 15 GB remaining!
+		// Overseas account: 200 GB quota, 30 GB used -> 170 GB remaining!
+		_ = st.SaveGroups([]app.AccountGroup{
+			{GroupKey: "g-mainland", AccessKeyID: "AK-ML", AccessKeySecret: "s", RegionID: "cn-shenzhen", MaxTraffic: 20, Remark: "深圳20G"},
+			{GroupKey: "g-overseas", AccessKeyID: "AK-OS", AccessKeySecret: "s", RegionID: "cn-hongkong", MaxTraffic: 200, Remark: "香港200G"},
+		})
+		_ = st.UpsertAccount(app.Account{
+			AccessKeyID: "AK-ML", AccessKeySecret: "s", RegionID: "cn-shenzhen",
+			InstanceID: "i-ml-1", InstanceName: "sz-20g", GroupKey: "g-mainland",
+			MaxTraffic: 20, TrafficUsed: 5, TrafficAPIStatus: "ok",
+			PublicIP: "203.0.113.21", InstanceStatus: "Running", CloudPresence: "present",
+		})
+		_ = st.UpsertAccount(app.Account{
+			AccessKeyID: "AK-OS", AccessKeySecret: "s", RegionID: "cn-hongkong",
+			InstanceID: "i-os-1", InstanceName: "hk-200g", GroupKey: "g-overseas",
+			MaxTraffic: 200, TrafficUsed: 30, TrafficAPIStatus: "ok",
+			PublicIP: "203.0.113.22", InstanceStatus: "Running", CloudPresence: "present",
+		})
+		accs, _ := st.LoadAccounts(false)
+		var ml, osAcc app.Account
+		for _, a := range accs {
+			if a.InstanceID == "i-ml-1" {
+				ml = a
+			} else {
+				osAcc = a
+			}
+		}
+
+		rg, err := st.SaveRotationGroup(app.RotationGroup{
+			Name: "Mixed-Quota", Mode: "balance", Enabled: true,
+			BalanceDiffGB: 10, EvalIntervalHours: 0,
+			Members: []app.RotationMember{
+				{AccountID: ml.ID, Priority: 1, OffAction: "stop"},
+				{AccountID: osAcc.ID, Priority: 2, OffAction: "stop"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.UpdateRotationActive(rg.ID, ml.ID, "init", time.Now())
+
+		mock := newCDTMockCloud()
+		mock.instPublicIP[ml.InstanceID] = ml.PublicIP
+		mock.instPublicIP[osAcc.InstanceID] = osAcc.PublicIP
+		w := &Worker{Store: st, Cloud: mock}
+
+		note, err := w.BalanceRotationNow(context.Background(), rg.ID)
+		if err != nil {
+			t.Fatalf("BalanceRotationNow: %v", err)
+		}
+		after, _ := st.GetRotationGroup(rg.ID)
+		if after.ActiveAccountID != osAcc.ID {
+			t.Fatalf("expected balance to switch to overseas 200G account (170GB left) instead of mainland 20G (15GB left), got active=%d note=%q", after.ActiveAccountID, note)
+		}
+	})
+
+	t.Run("account CDT traffic overrides 0.00 GB instance CMS and prevents switching to depleted account", func(t *testing.T) {
+		st, err := store.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		_ = st.SaveGroups([]app.AccountGroup{
+			{GroupKey: "g-a", AccessKeyID: "AK-A", AccessKeySecret: "s", RegionID: "cn-hongkong", MaxTraffic: 200, Remark: "账号A"},
+			{GroupKey: "g-b", AccessKeyID: "AK-B", AccessKeySecret: "s", RegionID: "ap-southeast-1", MaxTraffic: 200, Remark: "账号B"},
+		})
+		// Instance A has 0.00 GB CMS (e.g. newly recreated or another instance burned account CDT),
+		// while Account A's CDT pool already used 160 GB (only 40 GB remaining)!
+		// Instance B has 20 GB CMS & CDT (180 GB remaining).
+		_ = st.UpsertAccount(app.Account{
+			AccessKeyID: "AK-A", AccessKeySecret: "s", RegionID: "cn-hongkong",
+			InstanceID: "i-acc-a", InstanceName: "advisor-20260907", GroupKey: "g-a",
+			MaxTraffic: 200, TrafficUsed: 0, TrafficAPIStatus: "ok",
+			PublicIP: "203.0.113.31", InstanceStatus: "Running", CloudPresence: "present",
+		})
+		_ = st.UpsertAccount(app.Account{
+			AccessKeyID: "AK-B", AccessKeySecret: "s", RegionID: "ap-southeast-1",
+			InstanceID: "i-acc-b", InstanceName: "advisor-20261218", GroupKey: "g-b",
+			MaxTraffic: 200, TrafficUsed: 20, TrafficAPIStatus: "ok",
+			PublicIP: "203.0.113.32", InstanceStatus: "Stopped", CloudPresence: "present",
+		})
+		accs, _ := st.LoadAccounts(false)
+		var accA, accB app.Account
+		for _, a := range accs {
+			if a.InstanceID == "i-acc-a" {
+				accA = a
+			} else {
+				accB = a
+			}
+		}
+
+		rg, err := st.SaveRotationGroup(app.RotationGroup{
+			Name: "CDT-Aware-Bal", Mode: "balance", Enabled: true,
+			BalanceDiffGB: 10, EvalIntervalHours: 0,
+			Members: []app.RotationMember{
+				{AccountID: accA.ID, Priority: 1, OffAction: "stop"},
+				{AccountID: accB.ID, Priority: 2, OffAction: "stop"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.UpdateRotationActive(rg.ID, accA.ID, "init", time.Now())
+
+		mock := newCDTMockCloud()
+		mock.instPublicIP[accA.InstanceID] = accA.PublicIP
+		mock.instPublicIP[accB.InstanceID] = accB.PublicIP
+		mock.cdtTrafficByRegion["cn-hongkong"] = 160
+		mock.cdtTrafficByRegion["ap-southeast-1"] = 20
+		w := &Worker{Store: st, Cloud: mock}
+
+		note, err := w.BalanceRotationNow(context.Background(), rg.ID)
+		if err != nil {
+			t.Fatalf("BalanceRotationNow: %v", err)
+		}
+		after, _ := st.GetRotationGroup(rg.ID)
+		if after.ActiveAccountID != accB.ID {
+			t.Fatalf("expected balance to switch to Account B (180GB remaining) instead of Account A (0GB CMS but 160GB CDT -> 40GB left), got active=%d note=%q", after.ActiveAccountID, note)
+		}
+
+		// Calling BalanceRotationNow again when both pools are equal must NOT switch away from active node.
+		mock.cdtTrafficByRegion["cn-hongkong"] = 20
+		mock.cdtTrafficByRegion["ap-southeast-1"] = 20
+		cycle := app.BillingNow(time.Now()).Format("2006-01")
+		_ = st.SetSharedBillingCache(app.PoolKey("AK-A", "cn-hongkong"), "cdt_traffic", cycle, map[string]any{"traffic": 20})
+		_ = st.SetSharedBillingCache(app.PoolKey("AK-B", "ap-southeast-1"), "cdt_traffic", cycle, map[string]any{"traffic": 20})
+		note2, err := w.BalanceRotationNow(context.Background(), rg.ID)
+		if err != nil {
+			t.Fatalf("second BalanceRotationNow: %v", err)
+		}
+		after2, _ := st.GetRotationGroup(rg.ID)
+		if after2.ActiveAccountID != accB.ID || !strings.Contains(note2, "已是账号剩余流量最多节点") {
+			t.Fatalf("expected tied remaining traffic to stay on active accB (%d), got active=%d note=%q", accB.ID, after2.ActiveAccountID, note2)
+		}
+	})
 }

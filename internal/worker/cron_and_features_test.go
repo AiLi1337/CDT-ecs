@@ -104,6 +104,10 @@ func (c *advancedStubClient) UnassociateEIP(ctx context.Context, region, allocID
 	return nil
 }
 
+func (c *advancedStubClient) GetTraffic(ctx context.Context, region string) (float64, error) {
+	return 0, cloud.ErrMetricNoData
+}
+
 func (c *advancedStubClient) AssociateEIP(ctx context.Context, region, allocID, instanceID string) error {
 	c.associated = append(c.associated, allocID+":"+instanceID)
 	return nil

@@ -173,44 +173,31 @@ func (d Dispatcher) Dispatch(ctx context.Context, event Event) error {
 	return fmt.Errorf("通知发送失败: %s", strings.Join(errs, " | "))
 }
 
-// applyWebhookPreset fills sensible defaults for domestic push channels
-// (Bark, WeCom, DingTalk, Feishu, ServerChan) when body is left blank.
+// applyWebhookPreset fills canonical payloads for built-in push channels
+// (Bark, WeCom, DingTalk, Feishu, ServerChan) so stale custom templates do not
+// silently break a selected preset.
 func applyWebhookPreset(cfg EventConfig) EventConfig {
 	switch strings.ToLower(strings.TrimSpace(cfg.WebhookPreset)) {
 	case "bark":
-		if cfg.WebhookMethod == "" {
-			cfg.WebhookMethod = http.MethodPost
-		}
-		if cfg.WebhookType == "" {
-			cfg.WebhookType = "JSON"
-		}
-		if strings.TrimSpace(cfg.WebhookBody) == "" {
-			cfg.WebhookBody = `{"title":"#TITLE#","body":"#TEXT#","group":"ECS控制台"}`
-		}
+		cfg.WebhookMethod = http.MethodPost
+		cfg.WebhookType = "JSON"
+		cfg.WebhookBody = `{"title":"#TITLE#","body":"#TEXT#","group":"ECS控制台"}`
 	case "wecom":
 		cfg.WebhookMethod = http.MethodPost
 		cfg.WebhookType = "JSON"
-		if strings.TrimSpace(cfg.WebhookBody) == "" {
-			cfg.WebhookBody = `{"msgtype":"text","text":{"content":"#TEXT#"}}`
-		}
+		cfg.WebhookBody = `{"msgtype":"text","text":{"content":"#TEXT#"}}`
 	case "dingtalk":
 		cfg.WebhookMethod = http.MethodPost
 		cfg.WebhookType = "JSON"
-		if strings.TrimSpace(cfg.WebhookBody) == "" {
-			cfg.WebhookBody = `{"msgtype":"text","text":{"content":"#TITLE#\n#TEXT#"}}`
-		}
+		cfg.WebhookBody = `{"msgtype":"text","text":{"content":"#TITLE#\n#TEXT#"}}`
 	case "feishu":
 		cfg.WebhookMethod = http.MethodPost
 		cfg.WebhookType = "JSON"
-		if strings.TrimSpace(cfg.WebhookBody) == "" {
-			cfg.WebhookBody = `{"msg_type":"text","content":{"text":"#TITLE#\n#TEXT#"}}`
-		}
+		cfg.WebhookBody = `{"msg_type":"text","content":{"text":"#TITLE#\n#TEXT#"}}`
 	case "serverchan":
 		cfg.WebhookMethod = http.MethodPost
 		cfg.WebhookType = "FORM"
-		if strings.TrimSpace(cfg.WebhookBody) == "" {
-			cfg.WebhookBody = `{"title":"#TITLE#","desp":"#TEXT#"}`
-		}
+		cfg.WebhookBody = `{"title":"#TITLE#","desp":"#TEXT#"}`
 	}
 	return cfg
 }
@@ -225,11 +212,12 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 	vars := map[string]string{
 		"#TITLE#":       event.Title,
 		"#MSG#":         event.Summary,
+		"#SUMMARY#":     event.Summary,
 		"#TEXT#":        event.Text,
 		"#ACCOUNT#":     event.AccountID,
 		"#TRAFFIC#":     event.Fields["traffic"],
 		"#MAX_TRAFFIC#": event.Fields["max_traffic"],
-		"#TIME#":        time.Now().Format("2006-01-02 15:04:05"),
+		"#TIME#":        app.BillingNow(time.Now()).Format("2006-01-02 15:04:05"),
 	}
 	for key, value := range event.Fields {
 		vars["#"+strings.ToUpper(key)+"#"] = value
@@ -238,7 +226,11 @@ func WebhookEvent(ctx context.Context, cfg EventConfig, event Event) error {
 		for key, value := range vars {
 			if escapeJSON {
 				raw, _ := json.Marshal(value)
-				value = strings.Trim(string(raw), "\"")
+				if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+					value = string(raw[1 : len(raw)-1])
+				} else {
+					value = string(raw)
+				}
 			}
 			template = strings.ReplaceAll(template, key, value)
 		}

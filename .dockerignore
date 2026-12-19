@@ -8,6 +8,8 @@
 ._*
 Thumbs.db
 data
+data.reset-backup*
+test_deploy
 *.sqlite
 *.sqlite*
 *.db

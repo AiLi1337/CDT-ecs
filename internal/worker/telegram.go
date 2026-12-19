@@ -135,6 +135,10 @@ func (w *Worker) handleTelegramMessage(ctx context.Context, client *notify.Teleg
 		body, keyboard = w.telegramTraffic(ctx), trafficKeyboard()
 	case "/instances", "实例":
 		body, keyboard = w.telegramInstances(1), w.instancesKeyboard(1)
+	case "/rotations", "编排", "轮换":
+		body, keyboard = w.telegramRotations(), w.rotationsKeyboard()
+	case "/billing", "账单", "费用":
+		body, keyboard = w.telegramBilling(), billingKeyboard()
 	default:
 		body, keyboard = w.telegramHome(), w.mainKeyboard()
 	}
@@ -156,13 +160,16 @@ func (w *Worker) handleTelegramCallback(ctx context.Context, client *notify.Tele
 	action := data[1]
 	messageID := strconv.FormatInt(int64(numberValue(message["message_id"])), 10)
 	answer := ""
-	if action == "traffic" || action == "listrefresh" || action == "refreshall" || action == "refresh" || action == "start" || action == "stop" || action == "reboot" || action == "confirm" {
+	if action == "traffic" || action == "listrefresh" || action == "refreshall" || action == "refresh" || action == "start" || action == "stop" || action == "reboot" || action == "confirm" || action == "rotact" || action == "recover" || action == "billingrefresh" {
 		answer = "正在处理..."
 	}
 	_ = client.AnswerCallback(ctx, callbackID, answer)
 
 	edit := func(body string, keyboard any) error {
 		if err := client.EditMessage(ctx, chatID, messageID, body, keyboard); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "message is not modified") {
+				return nil
+			}
 			return client.SendMessage(ctx, chatID, body, keyboard)
 		}
 		return nil
@@ -171,7 +178,70 @@ func (w *Worker) handleTelegramCallback(ctx context.Context, client *notify.Tele
 	case "home":
 		return edit(w.telegramHome(), w.mainKeyboard())
 	case "help":
-		return edit("📘 使用说明\n\n从首页进入流量总览或实例管理。\n\n实例操作会先同步云端状态；释放实例需要二次确认，并交给后台队列回收 ECS、EIP 和 DDNS。", w.mainKeyboard())
+		return edit("📘 使用说明\n\n支持命令：\n/traffic · 查看账号流量总览\n/instances · 管理与启停实例\n/rotations · 查看编排组与一键换班/预算评估\n/billing · 查看余额、本月消费与官方抹零\n\n释放实例需二次确认，并由后台安全队列回收 ECS、EIP 和 DDNS。", w.mainKeyboard())
+	case "rotations":
+		return edit(w.telegramRotations(), w.rotationsKeyboard())
+	case "rotact":
+		gid := int64AtDefault(data, 2, 0)
+		if gid <= 0 {
+			return edit("❌ 无效的编排组 ID。", w.rotationsKeyboard())
+		}
+		if rg, gErr := w.Store.GetRotationGroup(gid); gErr != nil || rg == nil {
+			return edit("❌ 编排组不存在。", w.rotationsKeyboard())
+		} else if !rg.Enabled {
+			return edit("⏸️ 该编排组已暂停，请先在控制台启用后再触发。", w.rotationsKeyboard())
+		}
+		mode := ""
+		if len(data) >= 4 {
+			mode = data[3]
+		}
+		var msg string
+		var rErr error
+		switch mode {
+		case "balance":
+			msg, rErr = w.BalanceRotationNow(ctx, gid)
+		case "budget":
+			msg, rErr = w.EvaluateBudgetRotationNow(ctx, gid)
+		default:
+			msg, rErr = w.SwitchRotationNow(ctx, gid)
+		}
+		if rErr != nil {
+			return edit("❌ 编排执行失败："+rErr.Error()+"\n\n"+w.telegramRotations(), w.rotationsKeyboard())
+		}
+		return edit("✅ "+msg+"\n\n"+w.telegramRotations(), w.rotationsKeyboard())
+	case "billing":
+		return edit(w.telegramBilling(), billingKeyboard())
+	case "billingrefresh":
+		if _, err := w.RefreshGroupBillingNow(ctx, ""); err != nil {
+			return edit("⚠️ 刷新账单部分失败："+err.Error()+"\n\n"+w.telegramBilling(), billingKeyboard())
+		}
+		return edit("✅ 账单已刷新\n\n"+w.telegramBilling(), billingKeyboard())
+	case "recover":
+		id := int64AtDefault(data, 2, 0)
+		page := maxInt(1, intValueAt(data, 3))
+		if id <= 0 {
+			return edit("❌ 无效的实例 ID。", w.mainKeyboard())
+		}
+		if w.DryRun() {
+			return edit("❌ 当前处于模拟演练模式，暂不解除软熔断。", w.instanceKeyboard(id, page))
+		}
+		w.Store.ActionMu.Lock()
+		a, err := w.Store.Account(id, false)
+		if err != nil {
+			w.Store.ActionMu.Unlock()
+			return edit("❌ 实例不存在。", w.mainKeyboard())
+		}
+		cli := w.clientForAccount(*a)
+		if cli == nil {
+			w.Store.ActionMu.Unlock()
+			return edit("❌ 云客户端未配置，暂无法解除软熔断。", w.instanceKeyboard(id, page))
+		}
+		recErr := RecoverSoftBreaker(ctx, w.Store, cli, a)
+		w.Store.ActionMu.Unlock()
+		if recErr != nil {
+			return edit("❌ 解除软熔断失败："+recErr.Error(), w.instanceKeyboard(id, page))
+		}
+		return edit("✅ 已解除软熔断并恢复网络。\n\n"+w.telegramInstance(id), w.instanceKeyboard(id, page))
 	case "traffic":
 		if err := w.refreshAllTelegramData(ctx); err != nil {
 			w.Store.AddLog("warning", "Telegram 刷新流量失败: "+err.Error())
@@ -332,9 +402,9 @@ func (w *Worker) telegramTraffic(ctx context.Context) string {
 		}
 		lines = append(lines, "", "👤 "+firstNonEmpty(group.Remark, "未命名账号"), "📍 "+group.RegionID, cdtLine, instanceLine, fmt.Sprintf("📈 使用率：%.0f%%（取两者较高值）", percent), statusIconForTraffic(status)+" "+status)
 		if w.Store.GetSetting("enable_billing", "0") == "1" {
-			scopeKey := group.AccessKeyID + "|" + group.SiteType
+			scopeKey := app.BillingScopeKey(group.AccessKeyID, group.SiteType)
 			cycle := app.BillingNow(time.Now()).Format("2006-01")
-			currency := map[bool]string{true: "USD", false: "CNY"}[group.SiteType == "international"]
+			currency := map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(group.SiteType) == "international"]
 			bal, hasBal := 0.0, false
 			cost, hasCost := 0.0, false
 			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
@@ -347,7 +417,7 @@ func (w *Worker) telegramTraffic(ctx context.Context) string {
 				cost, hasCost = numberValue(cached["monthly_cost"]), true
 			}
 			if hasBal || hasCost {
-				lines = append(lines, fmt.Sprintf("💰 余额：%.2f %s  ·  本月：%.2f %s", bal, currency, cost, currency))
+				lines = append(lines, fmt.Sprintf("💰 余额：%.2f %s  ·  本月：%.3f %s", bal, currency, cost, currency))
 			}
 		}
 	}
@@ -356,7 +426,7 @@ func (w *Worker) telegramTraffic(ctx context.Context) string {
 
 func (w *Worker) telegramCDTTraffic(ctx context.Context, groups []app.AccountGroup, accounts []app.Account, now time.Time) map[string]float64 {
 	result := make(map[string]float64, len(groups))
-	cycle := now.Format("2006-01")
+	cycle := app.BillingNow(now).Format("2006-01")
 	for _, group := range groups {
 		key := group.GroupKey
 		var account *app.Account
@@ -390,7 +460,7 @@ func (w *Worker) telegramCDTTraffic(ctx context.Context, groups []app.AccountGro
 func (w *Worker) telegramInstanceTraffic(accounts []app.Account, now time.Time) (map[string]float64, map[string]bool) {
 	used := map[string]float64{}
 	available := map[string]bool{}
-	month := now.Format("2006-01")
+	month := app.BillingNow(now).Format("2006-01")
 	for _, account := range accounts {
 		if account.CloudPresence == "missing" {
 			continue
@@ -464,6 +534,9 @@ func (w *Worker) refreshTelegramAccount(ctx context.Context, id int64) error {
 	instance, err := client.DescribeInstance(ctx, a.RegionID, a.InstanceID)
 	if err != nil {
 		if cloud.IsNotFound(err) {
+			if w.passive(a.ID, time.Now()) {
+				return fmt.Errorf("云端未找到实例（当前处于模拟演练或维护模式，已保留本地记录）")
+			}
 			if purgeErr := w.purgeMissingAccount(ctx, *a); purgeErr != nil {
 				return purgeErr
 			}
@@ -566,6 +639,9 @@ func groupTrafficUsed(accounts []app.Account) map[string]float64 {
 }
 
 func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action string) error {
+	if w.DryRun() {
+		return fmt.Errorf("当前处于模拟演练模式 (Dry-Run)，已禁止实例开关机操作")
+	}
 	w.Store.ActionMu.Lock()
 	defer w.Store.ActionMu.Unlock()
 	a, err := w.Store.Account(id, false)
@@ -574,6 +650,9 @@ func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action st
 	}
 	if a.CloudPresence == "missing" {
 		return fmt.Errorf("云端实例不存在，正在等待全量对账确认")
+	}
+	if a.InstanceStatus == "Releasing" || w.Store.AccountHasCriticalEIPSwitch(a.ID) {
+		return fmt.Errorf("实例正在释放或更换公网 IP，暂不支持此操作")
 	}
 	client := w.clientForAccount(*a)
 	if client == nil {
@@ -586,6 +665,7 @@ func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action st
 		err = client.StartInstance(ctx, a.RegionID, a.InstanceID)
 		if err == nil {
 			a.InstanceStatus = "Starting"
+			_ = w.Store.ClearTrafficStop(*a)
 		}
 	} else if action == "reboot" {
 		if a.InstanceStatus != "Running" {
@@ -605,7 +685,7 @@ func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action st
 		}
 		shutdownMode := w.Store.GetSetting("shutdown_mode", "KeepCharging")
 		forceStop := w.Store.GetSetting("force_stop", "0") == "1"
-		err = w.stopWithMode(ctx, client, a.RegionID, a.InstanceID, shutdownMode, forceStop)
+		_, err = w.stopInstancePreferred(ctx, client, a, shutdownMode, forceStop)
 		if err == nil {
 			a.InstanceStatus = "Stopping"
 		}
@@ -624,6 +704,9 @@ func (w *Worker) controlTelegramAccount(ctx context.Context, id int64, action st
 }
 
 func (w *Worker) enqueueTelegramDelete(id int64) error {
+	if w.DryRun() {
+		return fmt.Errorf("当前处于模拟演练模式 (Dry-Run)，已禁止释放实例")
+	}
 	a, err := w.Store.Account(id, false)
 	if err != nil {
 		return fmt.Errorf("实例不存在")
@@ -719,6 +802,17 @@ func intValueAt(parts []string, index int) int {
 	return n
 }
 
+func int64AtDefault(parts []string, index int, def int64) int64 {
+	if index < 0 || index >= len(parts) {
+		return def
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(parts[index]), 10, 64)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
 func maxInt(value, minimum int) int {
 	if value < minimum {
 		return minimum
@@ -802,7 +896,7 @@ func telegramUpdatedAt(timestamp int64) string {
 	if timestamp <= 0 {
 		return "未同步"
 	}
-	return time.Unix(timestamp, 0).Format("01-02 15:04")
+	return app.BillingNow(time.Unix(timestamp, 0)).Format("01-02 15:04")
 }
 func actionLabel(action string) string {
 	switch action {
@@ -828,8 +922,136 @@ func pageBounds(page, count, size int) (int, int) {
 	return page, total
 }
 
+func (w *Worker) telegramRotations() string {
+	groups, err := w.Store.ListRotationGroups()
+	if err != nil || len(groups) == 0 {
+		return "🔁 编排组总览\n\n尚未创建编排组。"
+	}
+	lines := []string{"🔁 编排组总览"}
+	for _, rg := range groups {
+		state := "🟢 启用"
+		if !rg.Enabled {
+			state = "⏸️ 暂停"
+		} else if rg.Phase == "budget_exhausted" {
+			state = "🛑 全员达预算红线"
+		} else if rg.Phase == "gap" || rg.Phase == "window_off" {
+			state = "🌙 窗口外待机"
+		}
+		activeName := "无"
+		for _, m := range rg.Members {
+			if m.AccountID == rg.ActiveAccountID {
+				activeName = firstNonEmpty(m.InstanceName, m.Remark, m.InstanceID, fmt.Sprintf("#%d", m.AccountID))
+				break
+			}
+		}
+		extra := ""
+		if rg.Mode == "budget" && rg.Plan.BudgetLimit > 0 {
+			curr := strings.ToUpper(strings.TrimSpace(rg.Plan.BudgetCurrency))
+			if curr != "USD" && curr != "CNY" {
+				curr = "USD"
+				for _, m := range rg.Members {
+					if !m.Disabled {
+						if app.NormalizeSiteType(m.SiteType) == "china" {
+							curr = "CNY"
+						}
+						break
+					}
+				}
+			}
+			extra = fmt.Sprintf(" · 单号红线 %.2f %s", rg.Plan.BudgetLimit, curr)
+		}
+		lines = append(lines, "", fmt.Sprintf("📌 %s [%s]%s", rg.Name, app.OwnerLabel(rg.Mode), extra), fmt.Sprintf("状态：%s  ·  值班：%s  ·  成员 %d 台", state, activeName, len(rg.Members)))
+		if rg.LastSwitchNote != "" {
+			lines = append(lines, "最近："+rg.LastSwitchNote)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (w *Worker) rotationsKeyboard() map[string]any {
+	groups, _ := w.Store.ListRotationGroups()
+	keyboard := [][]map[string]string{}
+	for _, rg := range groups {
+		if !rg.Enabled {
+			continue
+		}
+		if len(keyboard) >= 20 {
+			break
+		}
+		act := "switch"
+		label := "立即换班"
+		if rg.Mode == "balance" {
+			act = "balance"
+			label = "立即均衡"
+		} else if rg.Mode == "budget" {
+			act = "budget"
+			label = "预算评估"
+		}
+		keyboard = append(keyboard, []map[string]string{{"text": fmt.Sprintf("⚡ %s · %s", rg.Name, label), "callback_data": fmt.Sprintf("m:rotact:%d:%s", rg.ID, act)}})
+	}
+	keyboard = append(keyboard, []map[string]string{{"text": "🔄 刷新编排", "callback_data": "m:rotations"}, {"text": "🏠 主菜单", "callback_data": "m:home"}})
+	return map[string]any{"inline_keyboard": keyboard}
+}
+
+func (w *Worker) telegramBilling() string {
+	groups, err := w.Store.LoadGroups()
+	if err != nil || len(groups) == 0 {
+		return "💰 账号账单与预算\n\n暂无账号组。"
+	}
+	cycle := app.BillingNow(time.Now()).Format("2006-01")
+	seen := map[string]bool{}
+	lines := []string{fmt.Sprintf("💰 账号账单与预算（%s）", cycle)}
+	for _, g := range groups {
+		id := app.AccountBillingIdentity(g.Owner, g.AccessKeyID, g.SiteType)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		scopeKey := app.BillingScopeKey(g.AccessKeyID, g.SiteType)
+		currency := map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(g.SiteType) == "international"]
+		balText := "待获取"
+		if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
+			if c := stringValue(cached["currency"]); c != "" {
+				currency = c
+			}
+			balText = fmt.Sprintf("%.2f %s", numberValue(cached["balance"]), currency)
+		}
+		spendText := "待获取"
+		extra := ""
+		if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 24*time.Hour); ok && cached["monthly_cost"] != nil {
+			sum := summaryFromBillingCache(cached)
+			if sum != nil {
+				if sum.Currency != "" {
+					currency = sum.Currency
+				}
+				spendText = fmt.Sprintf("%.3f %s", sum.PretaxAmount, currency)
+				if sum.RoundDownDiscount != 0 {
+					extra += fmt.Sprintf(" · 抹零 %.4f", sum.RoundDownDiscount)
+				}
+				if sum.OutstandingAmount > 0 {
+					extra += fmt.Sprintf(" · 待付 %.3f", sum.OutstandingAmount)
+				}
+			}
+		}
+		budgetLine := ""
+		if g.MonthlyBudgetLimit > 0 {
+			budgetLine = fmt.Sprintf("（预算上限 %.2f %s）", g.MonthlyBudgetLimit, currency)
+		}
+		lines = append(lines, "", "👤 "+firstNonEmpty(g.Remark, g.AccessKeyID), fmt.Sprintf("余额：%s", balText), fmt.Sprintf("本月：%s%s%s", spendText, extra, budgetLine))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func billingKeyboard() map[string]any {
+	return map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "🔄 刷新账单", "callback_data": "m:billingrefresh"}, {"text": "🔁 编排组", "callback_data": "m:rotations"}}, {{"text": "🏠 主菜单", "callback_data": "m:home"}}}}
+}
+
 func (w *Worker) mainKeyboard() map[string]any {
-	return map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "📊 流量总览", "callback_data": "m:traffic"}, {"text": "🖥️ 实例管理", "callback_data": "m:list:1"}}, {{"text": "🔄 刷新全部", "callback_data": "m:refreshall"}, {"text": "❔ 使用说明", "callback_data": "m:help"}}}}
+	return map[string]any{"inline_keyboard": [][]map[string]string{
+		{{"text": "📊 流量总览", "callback_data": "m:traffic"}, {"text": "🖥️ 实例管理", "callback_data": "m:list:1"}},
+		{{"text": "🔁 编排组", "callback_data": "m:rotations"}, {"text": "💰 账单预算", "callback_data": "m:billing"}},
+		{{"text": "🔄 刷新全部", "callback_data": "m:refreshall"}, {"text": "❔ 使用说明", "callback_data": "m:help"}},
+	}}
 }
 func trafficKeyboard() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{{{"text": "🔄 刷新流量", "callback_data": "m:traffic"}, {"text": "🖥️ 实例管理", "callback_data": "m:list:1"}}, {{"text": "🏠 主菜单", "callback_data": "m:home"}}}}
@@ -882,6 +1104,9 @@ func (w *Worker) instanceKeyboard(id int64, page ...int) map[string]any {
 		keyboard = append(keyboard, []map[string]string{{"text": "🛑 停机", "callback_data": fmt.Sprintf("m:stop:%d:%d", id, currentPage)}, {"text": "🔁 重启", "callback_data": fmt.Sprintf("m:reboot:%d:%d", id, currentPage)}, {"text": "🔄 刷新", "callback_data": fmt.Sprintf("m:refresh:%d:%d", id, currentPage)}})
 	} else {
 		keyboard = append(keyboard, []map[string]string{{"text": "🔄 刷新状态", "callback_data": fmt.Sprintf("m:refresh:%d:%d", id, currentPage)}})
+	}
+	if a.SoftBreakerState != "" && a.CloudPresence != "missing" {
+		keyboard = append(keyboard, []map[string]string{{"text": "🔓 解除软熔断恢复网络", "callback_data": fmt.Sprintf("m:recover:%d:%d", id, currentPage)}})
 	}
 	if a.CloudPresence != "missing" && a.InstanceStatus != "Releasing" {
 		keyboard = append(keyboard, []map[string]string{{"text": "🗑️ 释放实例", "callback_data": fmt.Sprintf("m:release:%d:%d", id, currentPage)}})

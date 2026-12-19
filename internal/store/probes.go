@@ -303,8 +303,11 @@ func (s *Store) CalibrateProbe(accountID int64, month string, cloudBytes float64
 		return fmt.Errorf("探针数值无效")
 	}
 	p, err := s.GetProbeByAccount(accountID)
-	if err != nil || p == nil || !p.Enabled || p.BillingMonth != month {
+	if err != nil || p == nil || !p.Enabled || p.BillingMonth != month || p.LastReportAt <= 0 {
 		return err
+	}
+	if app.BillingNow(time.Unix(p.LastReportAt, 0)).Format("2006-01") != month {
+		return nil
 	}
 	currentEffective := max(p.MonthlyBytes+p.CalibrationOffsetBytes, p.PeakBytes)
 	if cloudBytes <= currentEffective {

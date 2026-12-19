@@ -242,8 +242,17 @@ func (c *TelegramClient) Call(ctx context.Context, method string, values url.Val
 	return result, nil
 }
 
+func truncateTelegramText(message string) string {
+	const maxRunes = 3950
+	runes := []rune(message)
+	if len(runes) <= maxRunes {
+		return message
+	}
+	return string(runes[:maxRunes]) + "\n…（内容过长已截断）"
+}
+
 func (c *TelegramClient) SendMessage(ctx context.Context, chatID, message string, keyboard any) error {
-	values := url.Values{"chat_id": {chatID}, "text": {message}}
+	values := url.Values{"chat_id": {chatID}, "text": {truncateTelegramText(message)}}
 	if keyboard != nil {
 		raw, err := json.Marshal(keyboard)
 		if err != nil {
@@ -256,7 +265,7 @@ func (c *TelegramClient) SendMessage(ctx context.Context, chatID, message string
 }
 
 func (c *TelegramClient) EditMessage(ctx context.Context, chatID, messageID, message string, keyboard any) error {
-	values := url.Values{"chat_id": {chatID}, "message_id": {messageID}, "text": {message}}
+	values := url.Values{"chat_id": {chatID}, "message_id": {messageID}, "text": {truncateTelegramText(message)}}
 	if keyboard != nil {
 		raw, err := json.Marshal(keyboard)
 		if err != nil {
@@ -355,6 +364,24 @@ func Telegram(ctx context.Context, token, chatID, message string) error {
 	return client.SendMessage(ctx, chatID, message, nil)
 }
 
+type unencryptedPlainAuth struct {
+	username, password, host string
+}
+
+func (a *unencryptedPlainAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if server.Name != a.host {
+		return "", nil, errors.New("wrong host name")
+	}
+	return "PLAIN", []byte("\x00" + a.username + "\x00" + a.password), nil
+}
+
+func (a *unencryptedPlainAuth) Next(_ []byte, more bool) ([]byte, error) {
+	if more {
+		return nil, errors.New("unexpected server challenge")
+	}
+	return nil, nil
+}
+
 func sanitizeMailHeader(v string) string {
 	return strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimSpace(v))
 }
@@ -436,7 +463,13 @@ func Email(ctx context.Context, host string, port int, username, password, from,
 	}
 	if username != "" || password != "" {
 		if ok, _ := client.Extension("AUTH"); ok {
-			if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
+			var authMech smtp.Auth = smtp.PlainAuth("", username, password, host)
+			if secureMode == "none" {
+				// Operator explicitly chose unencrypted SMTP ("none"): Go's smtp.PlainAuth
+				// refuses non-TLS connections, so use an explicit opt-in PLAIN authenticator.
+				authMech = &unencryptedPlainAuth{username: username, password: password, host: host}
+			}
+			if err := client.Auth(authMech); err != nil {
 				return fmt.Errorf("SMTP 认证失败: %s", redactSecrets(app.RedactLogMessage(err.Error()), password))
 			}
 		}

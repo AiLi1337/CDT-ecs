@@ -159,7 +159,6 @@
           applyTheme();
           nextTick(() => {
             renderDashboardCharts();
-            renderHistoryModalChart();
             renderDrawerChart();
           });
         };
@@ -176,7 +175,6 @@
           applyTheme();
           nextTick(() => {
             renderDashboardCharts();
-            renderHistoryModalChart();
             renderDrawerChart();
           });
         };
@@ -214,6 +212,8 @@
           instanceSearch.value='';
           logController.state.search='';
           menuAccount.value=-1;
+          editingPasskeyId.value=0;
+          selectedInstanceIds.value=[];
           closePalette();
           sim.result=null;
         }
@@ -316,7 +316,7 @@
       const gifSelected=ref(localStorage.getItem('ecs_logo_source')==='gif' && !!localGif.value);
       const displayedLogo=computed(()=>{
         const fallbackLogo = uiStyle.value === 'classic' ? logo(logoChoice.value) : currentThemeMeta.value.logo;
-        if(gifSelected.value)return allowMotion.value?localGif.value:fallbackLogo;
+        if(!privacy.value && gifSelected.value)return allowMotion.value?localGif.value:fallbackLogo;
         return !privacy.value && brand.logo_url ? brand.logo_url : fallbackLogo;
       });
       const useGif=value=>{
@@ -670,13 +670,38 @@
         block_sg_and_notify: '安全组断网软熔断',
         notify_only: '仅告警'
       }[a] || (privacy.value ? '保护策略' : a));
-      const rotationModeLabel = (m) => ({ runtime:'时长均衡',shift: '联合换班', balance: '流量均衡', failover: '主备切换' }[m] || m);
+      const ddnsConfigured = computed(() => {
+        const d = config.value?.Ddns;
+        if (!d || !String(d.domain || '').trim()) return false;
+        const p = d.provider || 'cloudflare';
+        if (p === 'cloudflare') return !!String(d.cloudflare?.token || '').trim();
+        return !!String(d[p]?.id || '').trim() && !!String(d[p]?.secret || '').trim();
+      });
+      const goConfigureDDNS = () => {
+        rotationModal.open = false;
+        activeTab.value = 'settings';
+        settingsSubTab.value = 'ddns';
+      };
+
+      const rotationModeLabel = (m) => ({ budget: '月费预算接力', runtime: '时长均衡', shift: '联合换班', balance: '流量均衡', failover: '主备切换' }[m] || m);
       const ownerBadgeText = (inst) => {
         const own = inst?.owner;
         if (!own || !own.kind || own.kind === 'free') return '闲散手动';
-        const base = own.label || ({ keepalive: '单机保活', shift: '联合换班', balance: '流量均衡', failover: '主备切换', runtime: '时长均衡' }[own.kind] || '闲散手动');
+        const base = own.label || ({ keepalive: '单机保活', shift: '联合换班', balance: '流量均衡', budget: '预算接力', failover: '主备切换', runtime: '时长均衡' }[own.kind] || '闲散手动');
         return own.duty && own.kind !== 'keepalive' ? `${base} · 当班` : base;
       };
+      const formatMoneyPrecise = (val, currency = 'USD') => {
+        if (val == null || !Number.isFinite(Number(val))) return '—';
+        const n = Number(val);
+        const cur = String(currency || 'USD').toUpperCase();
+        const sym = cur === 'CNY' ? '¥' : '$';
+        const sign = n < 0 ? '-' : '';
+        const abs = Math.abs(n);
+        const digits = (abs > 0 && abs < 0.01) ? 4 : (cur === 'USD' && abs < 10 ? 3 : 2);
+        return `${sign}${sym}${abs.toFixed(digits)}`;
+      };
+      const healthStateLabel = (st) => ({ ok: '探活正常', degraded: '探活波动', failed: '探活异常', paused: '已暂停', unknown: '待探测' }[st?.state] || '待探测');
+      const healthStateClass = (st) => ({ ok: 'tag-live', degraded: 'tag-warn', failed: 'tag-cutoff', paused: 'tag-muted', unknown: 'tag-muted' }[st?.state] || 'tag-muted');
       const ownerBadgeClass = (inst) => {
         const kind = inst?.owner?.kind || 'free';
         return ['owner-chip', 'owner-' + kind, inst?.owner?.duty ? 'duty' : ''].filter(Boolean).join(' ');
@@ -686,11 +711,12 @@
         if (!target) return '';
         const diff = target - nowTick.value;
         if (diff <= 0) return '即将执行';
-        const d = Math.floor(diff / 86400);
-        const h = Math.floor((diff % 86400) / 3600);
-        const m = Math.max(1, Math.ceil((diff % 3600) / 60));
-        if (d > 0) return `${d}天${h}小时`;
-        if (h > 0) return `${h}小时${m % 60}分`;
+        const totalMin = Math.max(1, Math.ceil(diff / 60));
+        const d = Math.floor(totalMin / 1440);
+        const h = Math.floor((totalMin % 1440) / 60);
+        const m = totalMin % 60;
+        if (d > 0) return h > 0 ? `${d}天${h}小时` : `${d}天`;
+        if (h > 0) return m > 0 ? `${h}小时${m}分` : `${h}小时`;
         return `${m}分钟`;
       };
 
@@ -836,7 +862,7 @@
           if(['dashboard','instances','accounts'].includes(activeTab.value))actions.push(fetchOverviewCharts());
           if(activeTab.value==='rotation')actions.push(fetchRotationGroups(),fetchSpotTemplates(),fetchKeepalives(),fetchDNSRecords());
           if(activeTab.value==='settings'&&settingsSubTab.value==='ddns')actions.push(fetchDNSRecords(),fetchRotationGroups());
-          if(activeTab.value==='settings'&&settingsSubTab.value==='security')actions.push(fetchSessions());
+          if(activeTab.value==='settings'&&settingsSubTab.value==='security')actions.push(fetchSessions(),fetchPasskeys());
           if(activeTab.value==='settings'&&settingsSubTab.value==='apikeys')actions.push(fetchAPIKeys());
           const results=await Promise.allSettled(actions);
           const fail=results.find(r=>r.status==='rejected');
@@ -872,6 +898,13 @@
         spotTemplates.value = [];
         apiKeys.value = [];
         sessions.value = [];
+        passkeys.value = [];
+        newPasskeyName.value = '';
+        editingPasskeyId.value = 0;
+        editingPasskeyName.value = '';
+        Object.assign(orphanAudit, { scanning: false, scannedAt: 0, items: [], wasteByCurrency: {}, warnings: [], error: '', cleaningKey: '' });
+        Object.assign(dnsTestState, { busy: false, ok: false, message: '' });
+        selectedInstanceIds.value = [];
         closeAllModals();
       };
 
@@ -963,6 +996,54 @@
         }
       };
 
+      const passkeys = ref([]);
+      const passkeyBusy = ref(false);
+      const newPasskeyName = ref('');
+      const editingPasskeyId = ref(0);
+      const editingPasskeyName = ref('');
+
+      const fetchPasskeys = async () => {
+        try {
+          const res = await API.getJSON('list_passkeys');
+          passkeys.value = res.data || [];
+        } catch (_) {}
+      };
+      const startRenamePasskey = (pk) => {
+        editingPasskeyId.value = pk.id;
+        editingPasskeyName.value = pk.name || '';
+      };
+      const saveRenamePasskey = async (pk) => {
+        const name = String(editingPasskeyName.value || '').trim();
+        if (!name) { notifyToast('设备备注不能为空', 'warning'); return; }
+        passkeyBusy.value = true;
+        try {
+          await API.postJSON('rename_passkey', { id: pk.id, name });
+          editingPasskeyId.value = 0;
+          notifyToast('通行密钥备注已更新', 'success');
+          await fetchPasskeys();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          passkeyBusy.value = false;
+        }
+      };
+      const deletePasskey = async (pk) => {
+        const res = await askConfirm({ title: '移除通行密钥', message: `确定删除通行密钥「${pk.name}」？删除后该设备将无法免密登录。`, confirmText: '删除', danger: true });
+        if (!res.ok) return;
+        passkeyBusy.value = true;
+        try {
+          const out = await API.postJSON('delete_passkey', { id: pk.id });
+          config.value.passkey_count = out.count ?? Math.max(0, (config.value.passkey_count || 1) - 1);
+          passkeyEnabled.value = config.value.passkey_count > 0;
+          notifyToast('通行密钥已移除', 'success');
+          await fetchPasskeys();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          passkeyBusy.value = false;
+        }
+      };
+
       const registerPasskey = async () => {
         try {
           const options = await API.postJSON('passkey_register_start', {});
@@ -982,10 +1063,13 @@
               clientDataJSON: bufToB64u(cred.response.clientDataJSON)
             }
           };
-          const res = await API.postJSON('passkey_register_finish', payload);
-          config.value.passkey_count = res.count || (config.value.passkey_count + 1);
+          const devName = newPasskeyName.value.trim();
+          const res = await API.postJSON('passkey_register_finish', payload, devName ? { params: { name: devName } } : {});
+          config.value.passkey_count = res.count ?? (config.value.passkey_count + 1);
           passkeyEnabled.value = config.value.passkey_count > 0;
+          newPasskeyName.value = '';
           notifyToast('Passkey 注册成功', 'success');
+          await fetchPasskeys();
         } catch (err) {
           notifyToast(err?.name === 'NotAllowedError' ? '已取消注册' : err.message, 'error');
         }
@@ -1161,7 +1245,7 @@
         eipModal.open = false;
       };
 
-      const replaceInstanceIP = async (inst) => {
+      const replaceInstanceIP = async (inst, forceFresh = false) => {
         stopEipPoll();
         eipModal.inst = inst;
         eipModal.preview = null;
@@ -1169,7 +1253,7 @@
         eipModal.confirmedConfig = false;
         eipModal.task = inst.eipTask || null;
         eipModal.open = true;
-        if (inst.eipTask && !['completed', 'rolled_back', 'failed'].includes(inst.eipTask.state)) {
+        if (!forceFresh && inst.eipTask && !['completed', 'rolled_back'].includes(inst.eipTask.state)) {
           eipModal.step = 4;
           if (!isTerminalEipState(inst.eipTask.state)) pollEipTask(inst.id);
           return;
@@ -1184,6 +1268,26 @@
           notifyToast(err.message, 'error');
         } finally {
           eipModal.loading = false;
+        }
+      };
+
+      const startFreshEipReplace = (inst) => replaceInstanceIP(inst, true);
+
+      const retryFailedEip = async (inst) => {
+        if (!inst) return;
+        busyIds[inst.id] = true;
+        try {
+          const res = await API.postJSON('retry_eip_replace', { accountId: inst.id });
+          eipModal.inst = inst;
+          eipModal.task = res.data;
+          eipModal.step = 4;
+          eipModal.open = true;
+          pollEipTask(inst.id);
+          notifyToast('已从失败阶段重新发起重试', 'info');
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          busyIds[inst.id] = false;
         }
       };
 
@@ -1285,23 +1389,13 @@
         }
       });
 
-      const openKeepaliveModal = (instOrRule = null) => {
-        let inst = null;
-        let rule = null;
-        if (instOrRule && instOrRule.instanceId) {
-          inst = instOrRule;
-          rule = inst.keepalive || keepaliveRules.value.find((r) => r.accountId === inst.id) || null;
-        } else if (instOrRule && instOrRule.accountId) {
-          rule = instOrRule;
-          inst = instances.value.find((i) => i.id === rule.accountId) || null;
-        } else {
-          inst = instances.value.find((i) => !i.owner || i.owner.kind === 'free' || i.owner.kind === 'keepalive') || instances.value[0] || null;
-          if (inst) rule = inst.keepalive || keepaliveRules.value.find((r) => r.accountId === inst.id) || null;
-        }
+      const applyKeepaliveAccountToForm = (accountId) => {
+        const inst = instances.value.find((i) => i.id === Number(accountId)) || null;
+        const rule = inst?.keepalive || keepaliveRules.value.find((r) => r.accountId === Number(accountId)) || null;
         const hasClock = !!(rule && (rule.startTime || rule.endTime) && !(rule.startTime === '00:00' && rule.endTime === '24:00'));
         const hasDays = !!(rule && (rule.startDay > 0 || rule.endDay > 0) && !(rule.startDay === 1 && rule.endDay === 31));
         Object.assign(keepaliveModal.form, {
-          accountId: inst?.id || rule?.accountId || 0,
+          accountId: inst?.id || rule?.accountId || Number(accountId) || 0,
           enabled: rule ? !!rule.enabled : true,
           allDay: !hasClock,
           startTime: hasClock ? (rule.startTime || '08:00') : '08:00',
@@ -1311,6 +1405,23 @@
           endDay: hasDays ? (rule.endDay || 31) : 31,
           preferredStopMode: inst?.preferredStopMode || ''
         });
+      };
+
+      const onKeepaliveAccountChange = () => {
+        applyKeepaliveAccountToForm(keepaliveModal.form.accountId);
+      };
+
+      const openKeepaliveModal = (instOrRule = null) => {
+        let targetId = 0;
+        if (instOrRule && instOrRule.instanceId) {
+          targetId = instOrRule.id;
+        } else if (instOrRule && instOrRule.accountId) {
+          targetId = instOrRule.accountId;
+        } else {
+          const inst = instances.value.find((i) => !i.owner || i.owner.kind === 'free' || i.owner.kind === 'keepalive') || instances.value[0] || null;
+          targetId = inst?.id || 0;
+        }
+        applyKeepaliveAccountToForm(targetId);
         keepaliveModal.open = true;
       };
 
@@ -1369,6 +1480,21 @@
       };
       const formatDnsTargetValue = (rec) => (rec?.targetKind && rec?.targetId ? `${rec.targetKind}:${rec.targetId}` : '');
 
+      const editDNSRecord = (rec) => {
+        dnsForm.id = rec.id || 0;
+        dnsForm.record = rec.record || '';
+        dnsForm.targetValue = formatDnsTargetValue(rec);
+        dnsForm.proxied = !!rec.proxied;
+        dnsForm.ttl = Number(rec.ttl) || 120;
+      };
+      const cancelEditDNSRecord = () => {
+        dnsForm.id = 0;
+        dnsForm.record = '';
+        dnsForm.targetValue = '';
+        dnsForm.proxied = false;
+        dnsForm.ttl = 120;
+      };
+
       const saveDNSRecordForm = async () => {
         if (!dnsForm.record.trim()) { notifyToast('请输入子域名前缀或完整域名', 'warning'); return; }
         dnsForm.busy = true;
@@ -1382,9 +1508,7 @@
             proxied: !!dnsForm.proxied,
             ttl: Number(dnsForm.ttl) || 120
           });
-          dnsForm.id = 0;
-          dnsForm.record = '';
-          dnsForm.targetValue = '';
+          cancelEditDNSRecord();
           if (res.warning) notifyToast(`记录已保存，但立即解析同步提示：${res.warning}`, 'warning');
           else notifyToast('DNS 域名绑定已保存', 'success');
           await Promise.all([fetchDNSRecords(), fetchStatusData(), fetchRotationGroups()]);
@@ -1556,30 +1680,6 @@
         }
       };
 
-      // --- Instance History Chart Modal ---
-      const historyModal = reactive({ open: false, inst: null, range: '24h', loading: false, data: { history_24h: [], history_30d: [] } });
-      const historyChartEl = ref(null);
-      const openHistoryModal = async (inst) => {
-        historyModal.inst = inst;
-        historyModal.range = '24h';
-        historyModal.open = true;
-        historyModal.loading = true;
-        try {
-          const res = await API.getJSON('get_history', { id: inst.id });
-          historyModal.data = res.data || { history_24h: [], history_30d: [] };
-          nextTick(() => renderHistoryModalChart());
-        } catch (err) {
-          notifyToast(err.message, 'error');
-        } finally {
-          historyModal.loading = false;
-        }
-      };
-      const renderHistoryModalChart = () => {
-        if (!historyModal.open || !historyChartEl.value) return;
-        const pts = historyModal.range === '30d' ? historyModal.data.history_30d : historyModal.data.history_24h;
-        Charts.renderTrafficTrend(historyChartEl.value, pts, historyModal.range, isDark.value, uiStyle.value);
-      };
-
       // --- Local Traffic Probe Modal ---
       const probeModal = reactive({
         open: false, inst: null, loading: false, saving: false, probe: null,
@@ -1602,7 +1702,11 @@
           probeModal.probe = res.data || null;
           probeModal.apiGb = Number(res.apiGb ?? inst.trafficUsed ?? 0);
           probeModal.netMode = res.data?.netMode || 'eip';
-          probeModal.offsetGb = res.data?.calibrationOffsetBytes ? Number((res.data.calibrationOffsetBytes / (1024 * 1024 * 1024)).toFixed(3)) : Number(probeModal.apiGb.toFixed(3));
+          if (res.data) {
+            probeModal.offsetGb = Number((((res.data.calibrationOffsetBytes || 0)) / (1024 * 1024 * 1024)).toFixed(3));
+          } else {
+            probeModal.offsetGb = Number(probeModal.apiGb.toFixed(3));
+          }
           probeModal.installCmd = res.installCmd || '';
           probeModal.headerInstallCmd = res.headerInstallCmd || '';
           probeModal.uninstallCmd = res.uninstallCmd || '';
@@ -1615,12 +1719,21 @@
       const generateProbeToken = async (rotate = false) => {
         probeModal.loading = true;
         try {
+          const initialOffset = Number(probeModal.offsetGb) || 0;
           const res = await API.postJSON('create_probe_token', { accountId: probeModal.inst.id, rotate, netMode: probeModal.netMode });
           probeModal.probe = res.data;
           probeModal.netMode = res.data?.netMode || probeModal.netMode;
           probeModal.installCmd = res.installCmd || '';
           probeModal.headerInstallCmd = res.headerInstallCmd || '';
           probeModal.uninstallCmd = res.uninstallCmd || '';
+          if (!rotate && initialOffset > 0) {
+            const modeRes = await API.postJSON('set_probe_mode', {
+              accountId: probeModal.inst.id,
+              netMode: probeModal.netMode,
+              calibrationOffsetGb: initialOffset
+            }).catch(() => null);
+            if (modeRes?.data) probeModal.probe = modeRes.data;
+          }
           notifyToast(rotate ? '探针密钥已重置，请重新运行安装命令' : '探针安装命令已生成', 'success');
           await fetchStatusData();
         } catch (err) {
@@ -1722,7 +1835,12 @@
       const onCreateAccountChange = () => {
         const acc = (config.value.Accounts || []).find((a) => a.groupKey === createModal.form.accountGroupKey);
         if (acc) createModal.form.regionId = acc.regionId;
+        createModal.form.zoneId = '';
       };
+
+      watch(() => [createModal.form.regionId, createModal.form.instanceType, createModal.form.spotStrategy], () => {
+        createModal.form.zoneId = '';
+      });
 
       const fetchCreateDiskOptions = async () => {
         createModal.loadingDisks = true;
@@ -1730,7 +1848,7 @@
           const res = await API.postJSON('get_ecs_disk_options', {
             accountGroupKey: createModal.form.accountGroupKey,
             regionId: createModal.form.regionId,
-            zoneId: createModal.form.zoneId,
+            zoneId: '',
             instanceType: createModal.form.instanceType,
             systemDiskCategory: createModal.form.systemDiskCategory,
             spotStrategy: createModal.form.spotStrategy
@@ -1743,9 +1861,7 @@
               createModal.form.systemDiskSize = opts[0].min || 20;
             }
           }
-          if (res.data?.zoneId && !createModal.form.zoneId) {
-            createModal.form.zoneId = res.data.zoneId;
-          }
+          createModal.form.zoneId = res.data?.zoneId || '';
           notifyToast(`已检测到 ${opts.length} 种可用系统盘（可用区 ${res.data?.zoneId || '自动'}）`, 'success', 2600);
         } catch (err) {
           notifyToast(err.message, 'error');
@@ -1817,7 +1933,7 @@
         open: false, busy: false,
         form: {
           id: 0, accountId: 0, groupKey: '', instanceId: '', enabled: true,
-          regionId: '', zoneId: '', instanceType: '', imageId: '', osKey: 'debian_12',
+          regionId: '', zoneId: '', instanceType: '', fallbackInstanceTypesText: '', imageId: '', osKey: 'debian_12',
           instanceName: '', vpcId: '', vswitchId: '', securityGroupId: '',
           systemDiskCategory: 'cloud_essd_entry', systemDiskSize: 20, internetMaxBandwidthOut: 100,
           publicIpMode: 'eip', eipAllocationId: '', spotStrategy: 'SpotAsPriceGo',
@@ -1828,11 +1944,12 @@
       const openSpotModalForInstance = (inst) => {
         const existing = spotTemplates.value.find((t) => t.accountId === inst.id || (t.instanceId && t.instanceId === inst.instanceId));
         if (existing) {
-          Object.assign(spotModal.form, { ...existing, loginPassword: '' });
+          Object.assign(spotModal.form, { ...existing, fallbackInstanceTypesText: (existing.fallbackInstanceTypes || []).join(', '), loginPassword: '' });
         } else {
           Object.assign(spotModal.form, {
             id: 0, accountId: inst.id, groupKey: inst.groupKey, instanceId: inst.instanceId, enabled: true,
             regionId: inst.regionId, zoneId: inst.zoneId || '', instanceType: inst.instanceType || 'ecs.e-c1m1.large',
+            fallbackInstanceTypesText: '',
             imageId: '', osKey: 'debian_12', instanceName: inst.instanceName || '',
             vpcId: inst.vpcId || '', vswitchId: inst.vswitchId || '', securityGroupId: inst.securityGroupId || '',
             systemDiskCategory: 'cloud_essd_entry', systemDiskSize: 20, internetMaxBandwidthOut: inst.internetMaxBandwidthOut || 100,
@@ -1845,13 +1962,23 @@
         spotModal.open = true;
       };
       const editSpotTemplate = (tpl) => {
-        Object.assign(spotModal.form, { ...tpl, loginPassword: '' });
+        Object.assign(spotModal.form, { ...tpl, fallbackInstanceTypesText: (tpl.fallbackInstanceTypes || []).join(', '), loginPassword: '' });
         spotModal.open = true;
+      };
+      const onSpotOsChange = () => {
+        spotModal.form.imageId = '';
+        const isWin = String(spotModal.form.osKey || '').toLowerCase().startsWith('windows');
+        if (isWin && (!spotModal.form.loginPort || Number(spotModal.form.loginPort) === 22)) {
+          spotModal.form.loginPort = 3389;
+        } else if (!isWin && Number(spotModal.form.loginPort) === 3389) {
+          spotModal.form.loginPort = 22;
+        }
       };
       const saveSpotTemplate = async () => {
         spotModal.busy = true;
         try {
-          await API.postJSON('save_spot_template', { ...spotModal.form });
+          const fallbacks = String(spotModal.form.fallbackInstanceTypesText || '').split(/[,，;\s]+/).map((s) => s.trim()).filter(Boolean);
+          await API.postJSON('save_spot_template', { ...spotModal.form, fallbackInstanceTypes: fallbacks });
           notifyToast('抢占式自动重建模板已保存', 'success');
           spotModal.open = false;
           await fetchSpotTemplates();
@@ -1891,6 +2018,9 @@
           shiftScheduleType: 'timetable', // 'timetable' | 'month' | 'hours'
           windowAllDay: true, windowStart: '08:00', windowEnd: '24:00',
           evalIntervalHours: 1, failoverEnabled: true,
+          budgetLimit: 0.42, budgetCurrency: 'USD', budgetStrategy: 'relay', budgetDiff: 0.05,
+          budgetIncludeUnposted: true, budgetBasis: 'pretax', budgetExhaustedAction: 'stop_all', budgetRefreshMinutes: 15,
+          hcEnabled: false, hcProtocol: 'tcp', hcPort: 443, hcPath: '/', hcIntervalSec: 60, hcTimeoutSec: 5, hcFailThreshold: 3, hcAction: 'alert_only',
           plan:{port:0,warm:0,grace:0,cooldown:0,simulate:false,hours:[]},
           fallbackIp:'', domainRecord: '', dnsMode: 'single_active', dnsProxied: false,
           memberIds: [], memberConfigs: []
@@ -1910,11 +2040,18 @@
             endTime: '',
             startDay: 0,
             endDay: 0,
-            offAction: 'keep',
+            offAction: rotationModal.form.mode === 'budget' ? 'stop' : 'keep',
             disabled: false
           };
         });
       };
+      watch(() => rotationModal.form.mode, (nextMode) => {
+        if (nextMode === 'budget' && !rotationModal.form.id) {
+          rotationModal.form.memberConfigs.forEach((c) => {
+            if (!c.offAction || c.offAction === 'keep') c.offAction = 'stop';
+          });
+        }
+      });
 
       const equalSplitShiftHours = () => {
         syncRotationMemberConfigs();
@@ -2060,6 +2197,7 @@
           const schedType = cycle === 'month' ? 'month' : (hasClock ? 'timetable' : 'hours');
           const ws = rg.windowStart || rg.plan?.windowStart || '';
           const we = rg.windowEnd || rg.plan?.windowEnd || '';
+          const hc = rg.plan?.healthCheck || {};
           Object.assign(rotationModal.form, {
             id: rg.id, name: rg.name, mode: rg.mode || 'shift', enabled: !!rg.enabled,
             shiftHours: rg.shiftHours || 6, balanceDiffGb: rg.balanceDiffGb || 10,
@@ -2067,8 +2205,24 @@
             windowAllDay: !ws && !we,
             windowStart: ws || '08:00',
             windowEnd: we || '24:00',
-            evalIntervalHours: rg.evalIntervalHours ?? rg.plan?.evalIntervalHours ?? 1,
+            evalIntervalHours: rg.evalIntervalHours ?? rg.plan?.evalIntervalHours ?? 0,
             failoverEnabled: rg.plan?.failoverEnabled !== false,
+            budgetLimit: Number(rg.plan?.budgetLimit) || 0.42,
+            budgetCurrency: rg.plan?.budgetCurrency || '',
+            budgetStrategy: rg.plan?.budgetStrategy || 'relay',
+            budgetDiff: Number(rg.plan?.budgetDiff) || 0.05,
+            budgetIncludeUnposted: rg.plan?.budgetIncludeUnposted !== false,
+            budgetBasis: rg.plan?.budgetBasis || 'pretax',
+            budgetExhaustedAction: rg.plan?.budgetExhaustedAction || 'stop_all',
+            budgetRefreshMinutes: Number(rg.plan?.budgetRefreshMinutes) || 15,
+            hcEnabled: !!hc.enabled,
+            hcProtocol: hc.protocol || 'tcp',
+            hcPort: Number(hc.port) || 443,
+            hcPath: hc.path || '/',
+            hcIntervalSec: Number(hc.intervalSec) || 60,
+            hcTimeoutSec: Number(hc.timeoutSec) || 5,
+            hcFailThreshold: Number(hc.failThreshold) || 3,
+            hcAction: hc.action || 'alert_only',
             fallbackIp: rg.fallbackIp || '', domainRecord: rg.domainRecord || '', dnsMode: rg.dnsMode || 'single_active',
             dnsProxied: !!rg.dnsProxied,
             memberIds: (rg.members || []).map((m) => m.accountId),
@@ -2079,7 +2233,7 @@
               endTime: m.endTime || '',
               startDay: m.startDay || 1,
               endDay: m.endDay || 31,
-              offAction: m.offAction || 'keep',
+              offAction: m.offAction || (rg.mode === 'budget' ? 'stop' : 'keep'),
               disabled: !!m.disabled
             }))
           });
@@ -2089,12 +2243,17 @@
             shiftScheduleType: 'timetable',
             windowAllDay: true, windowStart: '08:00', windowEnd: '24:00',
             evalIntervalHours: 1, failoverEnabled: true,
-            plan:{port:0,warm:0,grace:0,cooldown:0,simulate:false,hours:[]},
+            budgetLimit: 0.42, budgetCurrency: 'USD', budgetStrategy: 'relay', budgetDiff: 0.05,
+            budgetIncludeUnposted: true, budgetBasis: 'pretax', budgetExhaustedAction: 'stop_all', budgetRefreshMinutes: 15,
+            hcEnabled: false, hcProtocol: 'tcp', hcPort: 443, hcPath: '/', hcIntervalSec: 60, hcTimeoutSec: 5, hcFailThreshold: 3, hcAction: 'alert_only',
+            plan:{port:0,warm:0,grace:30,cooldown:60,simulate:false,hours:[]},
             fallbackIp:'', domainRecord: '', dnsMode: 'single_active', dnsProxied: false,
             memberIds: [], memberConfigs: []
           });
         }
-        rotationModal.form.plan={port:0,warm:0,grace:0,cooldown:0,simulate:false,...rg?.plan,hours:rg?.plan?.hours?.slice()||[]};
+        if (rg) {
+          rotationModal.form.plan = { port: 0, warm: 0, grace: 0, cooldown: 0, simulate: false, ...rg.plan, hours: rg.plan?.hours?.slice() || [] };
+        }
         rotationModal.open = true;
       };
       const toggleRotationMember = (accId) => {
@@ -2124,9 +2283,6 @@
         const [movedId] = ids.splice(fromIdx, 1);
         ids.splice(toIdx, 0, movedId);
         syncRotationMemberConfigs();
-        const cfgs = rotationModal.form.memberConfigs;
-        const [movedCfg] = cfgs.splice(fromIdx, 1);
-        cfgs.splice(toIdx, 0, movedCfg);
       };
       const saveRotationGroup = async () => {
         if (!rotationModal.form.name.trim()) { notifyToast('请填写编排组名称', 'warning'); return; }
@@ -2145,8 +2301,26 @@
             cycle: isMonth ? 'month' : 'day',
             windowStart: isMonth && !rotationModal.form.windowAllDay ? rotationModal.form.windowStart : '',
             windowEnd: isMonth && !rotationModal.form.windowAllDay ? rotationModal.form.windowEnd : '',
-            evalIntervalHours: rotationModal.form.mode === 'balance' ? Number(rotationModal.form.evalIntervalHours) || 0 : 0,
-            failoverEnabled: rotationModal.form.failoverEnabled !== false
+            evalIntervalHours: (rotationModal.form.mode === 'balance' || (rotationModal.form.mode === 'budget' && rotationModal.form.budgetStrategy === 'equalize')) ? (Number(rotationModal.form.evalIntervalHours) || 0) : 0,
+            failoverEnabled: rotationModal.form.failoverEnabled !== false,
+            budgetLimit: rotationModal.form.mode === 'budget' ? (Number(rotationModal.form.budgetLimit) || 0) : 0,
+            budgetCurrency: rotationModal.form.mode === 'budget' ? (rotationModal.form.budgetCurrency || '') : '',
+            budgetStrategy: rotationModal.form.mode === 'budget' ? (rotationModal.form.budgetStrategy || 'relay') : '',
+            budgetDiff: rotationModal.form.mode === 'budget' ? (Number(rotationModal.form.budgetDiff) || 0.05) : 0,
+            budgetIncludeUnposted: rotationModal.form.mode === 'budget' ? !!rotationModal.form.budgetIncludeUnposted : undefined,
+            budgetBasis: rotationModal.form.mode === 'budget' ? (rotationModal.form.budgetBasis || 'pretax') : '',
+            budgetExhaustedAction: rotationModal.form.mode === 'budget' ? (rotationModal.form.budgetExhaustedAction || 'stop_all') : '',
+            budgetRefreshMinutes: rotationModal.form.mode === 'budget' ? (Number(rotationModal.form.budgetRefreshMinutes) || 15) : 0,
+            healthCheck: rotationModal.form.hcEnabled ? {
+              enabled: true,
+              protocol: rotationModal.form.hcProtocol || 'tcp',
+              port: Number(rotationModal.form.hcPort) || 443,
+              path: rotationModal.form.hcPath || '/',
+              intervalSec: Number(rotationModal.form.hcIntervalSec) || 60,
+              timeoutSec: Number(rotationModal.form.hcTimeoutSec) || 5,
+              failThreshold: Number(rotationModal.form.hcFailThreshold) || 3,
+              action: rotationModal.form.hcAction || 'alert_only'
+            } : { enabled: false }
           };
           const membersPayload = rotationModal.form.memberConfigs.map((cfg, idx) => ({
             accountId: cfg.accountId,
@@ -2156,7 +2330,7 @@
             endTime: isTimetable ? (cfg.endTime || '') : '',
             startDay: isMonth ? (Number(cfg.startDay) || 0) : 0,
             endDay: isMonth ? (Number(cfg.endDay) || 0) : 0,
-            offAction: rotationModal.form.mode === 'balance' ? (cfg.offAction || 'keep') : 'stop',
+            offAction: (rotationModal.form.mode === 'balance' || rotationModal.form.mode === 'budget') ? (cfg.offAction || (rotationModal.form.mode === 'budget' ? 'stop' : 'keep')) : 'stop',
             disabled: !!cfg.disabled
           }));
           const payload = {
@@ -2180,25 +2354,590 @@
           await API.postJSON('save_rotation_group', payload);
           notifyToast('编排组已保存', 'success');
           rotationModal.open = false;
-          await Promise.all([fetchRotationGroups(), fetchStatusData(), fetchKeepalives().catch(() => {})]);
+          await Promise.all([fetchRotationGroups(), fetchStatusData(), fetchKeepalives().catch(() => {}), fetchDNSRecords().catch(() => {})]);
         } catch (err) {
           notifyToast(err.message, 'error');
         } finally {
           rotationModal.busy = false;
         }
       };
-      const switchRotationNow = async (rg) => {
+      const switchRotationNow = async (rg, forceAction = '') => {
         busyIds['rot-' + rg.id] = true;
         try {
-          const action = rg.mode === 'balance' ? 'balance_rotation_group' : 'switch_rotation_group';
+          let action = forceAction || 'switch_rotation_group';
+          if (!forceAction) {
+            if (rg.mode === 'balance') action = 'balance_rotation_group';
+            else if (rg.mode === 'budget') action = 'budget_rotation_group';
+          }
           const res = await API.postJSON(action, { id: rg.id });
           notifyToast(res.message || '执行完成', 'success');
-          await Promise.all([fetchRotationGroups(), fetchStatusData()]);
+          await Promise.all([fetchRotationGroups(), fetchStatusData(), fetchDNSRecords().catch(() => {})]);
         } catch (err) {
           notifyToast(err.message, 'error');
         } finally {
           busyIds['rot-' + rg.id] = false;
         }
+      };
+      const probeRotationHealthNow = async (rg) => {
+        busyIds['hc-' + rg.id] = true;
+        try {
+          const res = await API.postJSON('probe_rotation_health', { id: rg.id });
+          const st = res.data;
+          if (st?.state === 'ok') notifyToast(`探活正常 · 延迟 ${st.latencyMs} ms`, 'success');
+          else notifyToast(st?.lastError || '探活异常', 'warning');
+          await fetchRotationGroups();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          busyIds['hc-' + rg.id] = false;
+        }
+      };
+      const refreshingBilling = ref(false);
+      const refreshAllBilling = async (groupKey = '') => {
+        refreshingBilling.value = true;
+        try {
+          const res = await API.postJSON('refresh_billing', { groupKey });
+          notifyToast(res.message || '实时账单已刷新', 'success');
+          await Promise.all([fetchConfig(true), fetchRotationGroups().catch(() => {})]);
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          refreshingBilling.value = false;
+        }
+      };
+
+      // --- 4-Step Smart Rotation Wizard (Zero-touch on existing groups) ---
+      const WIZARD_SCENARIOS = [
+        {
+          id: 'intl_budget_05',
+          badge: '国际站推荐',
+          title: '国际站小额月费控费接力（0.5 USD 参考线）',
+          desc: '默认按 0.42 USD 单号红线接力（预留 1–3h BSS 出账延迟缓冲），下班自动 StopCharging 省钱停机，支持含估算在途费用，月底前无缝切号与 DDNS，锁定单号开销。'
+        },
+        {
+          id: 'custom_budget',
+          badge: '灵活控费',
+          title: '多号自定义月预算控费 / 费用均摊',
+          desc: '适合中国站 (CNY) 或高配国际站多号池，自由设定单号月消费红线或均摊差值，支持接力跑满或按整点把多号账单拉平。'
+        },
+        {
+          id: 'cdt_balance',
+          badge: '流量池最大化',
+          title: 'CDT 账号剩余流量均衡接力（榨干每号 200G）',
+          desc: '按各阿里云账号真实剩余流量额度排序，领先超过设定阈值自动切换值班节点与共享域名，避免单号超额断网、备号浪费免费额度。'
+        },
+        {
+          id: 'shift_ha',
+          badge: '定时排班',
+          title: '多机定时联合换班 / 故障主备高可用',
+          desc: '支持一键平摊 24 小时时刻表或每月 1–31 日排班，或按优先级自动主备转移，异常超时自动顺延接替。'
+        }
+      ];
+      const WIZARD_DEFAULT_NAMES = new Set(['', '国际站小额控费接力池', '多号预算控费池', 'CDT 流量均衡池', '多机定时换班池', '主备高可用池']);
+      const wizardModal = reactive({
+        open: false, step: 1, busy: false, testingBss: false, preflighting: false,
+        scenario: 'intl_budget_05',
+        membersTouched: false,
+        preflight: null,
+        form: {
+          name: '', mode: 'budget',
+          budgetLimit: 0.42, budgetCurrency: 'USD', budgetStrategy: 'relay', budgetDiff: 0.05,
+          budgetIncludeUnposted: true, budgetBasis: 'pretax', budgetExhaustedAction: 'stop_all', budgetRefreshMinutes: 15,
+          balanceDiffGb: 10, evalIntervalHours: 1,
+          shiftScheduleType: 'timetable', shiftHours: 12,
+          domainRecord: '', dnsMode: 'single_active', dnsProxied: false, fallbackIp: '',
+          grace: 30, port: 0,
+          enableHealthCheck: false, hcProtocol: 'tcp', hcPort: 443, hcPath: '/', hcIntervalSec: 60, hcFailThreshold: 3, hcAction: 'failover',
+          enableBilling: true, applyStopCharging: true,
+          memberIds: []
+        }
+      });
+      const wizardSelectableInstances = computed(() =>
+        instances.value.filter((i) => i.cloudPresence !== 'missing' && i.status !== 'Releasing')
+      );
+      const applyWizardAutoMembers = (scenarioId) => {
+        const freeInsts = wizardSelectableInstances.value.filter(
+          (i) => !(i.owner?.groupId > 0 && i.owner?.groupEnabled) && i.owner?.kind !== 'keepalive'
+        );
+        if (scenarioId === 'intl_budget_05') {
+          const intlFree = freeInsts.filter((i) => {
+            const acc = config.value.Accounts.find((a) => a.groupKey === i.groupKey);
+            return !acc || acc.siteType === 'international' || !acc.siteType;
+          });
+          wizardModal.form.memberIds = intlFree.length >= 2 ? intlFree.slice(0, 4).map((i) => i.id) : [];
+        } else {
+          wizardModal.form.memberIds = [];
+        }
+      };
+      const selectWizardScenario = (id) => {
+        wizardModal.scenario = id;
+        const f = wizardModal.form;
+        const replaceName = WIZARD_DEFAULT_NAMES.has((f.name || '').trim());
+        if (id === 'intl_budget_05') {
+          Object.assign(f, {
+            name: replaceName ? '国际站小额控费接力池' : f.name,
+            mode: 'budget', budgetLimit: 0.42, budgetCurrency: 'USD', budgetStrategy: 'relay',
+            budgetDiff: 0.05, budgetIncludeUnposted: true, budgetBasis: 'pretax',
+            budgetExhaustedAction: 'stop_all', budgetRefreshMinutes: 15,
+            enableBilling: true, applyStopCharging: true, grace: 30
+          });
+        } else if (id === 'custom_budget') {
+          Object.assign(f, {
+            name: replaceName ? '多号预算控费池' : f.name,
+            mode: 'budget', budgetLimit: 5, budgetCurrency: '', budgetStrategy: 'relay',
+            budgetDiff: 0.5, budgetIncludeUnposted: true, budgetBasis: 'pretax',
+            budgetExhaustedAction: 'stop_all', budgetRefreshMinutes: 15,
+            enableBilling: true, applyStopCharging: true, grace: 30
+          });
+        } else if (id === 'cdt_balance') {
+          Object.assign(f, {
+            name: replaceName ? 'CDT 流量均衡池' : f.name,
+            mode: 'balance', balanceDiffGb: 10, evalIntervalHours: 1,
+            enableBilling: false, applyStopCharging: true, grace: 30
+          });
+        } else {
+          Object.assign(f, {
+            name: replaceName ? '多机定时换班池' : f.name,
+            mode: 'shift', shiftScheduleType: 'timetable', shiftHours: 12,
+            enableBilling: false, applyStopCharging: true, grace: 30
+          });
+        }
+        if (!wizardModal.membersTouched) applyWizardAutoMembers(id);
+      };
+      const openRotationWizard = (scenarioId = 'intl_budget_05') => {
+        wizardModal.step = 1;
+        wizardModal.preflight = null;
+        wizardModal.preflighting = false;
+        wizardModal.membersTouched = false;
+        wizardModal.form.name = '';
+        wizardModal.form.memberIds = [];
+        wizardModal.form.domainRecord = '';
+        wizardModal.form.dnsMode = 'single_active';
+        wizardModal.form.dnsProxied = false;
+        wizardModal.form.fallbackIp = '';
+        wizardModal.form.enableHealthCheck = false;
+        wizardModal.form.hcProtocol = 'tcp';
+        wizardModal.form.hcPort = 443;
+        wizardModal.form.hcPath = '/';
+        wizardModal.form.hcIntervalSec = 60;
+        wizardModal.form.hcFailThreshold = 3;
+        wizardModal.form.hcAction = 'failover';
+        selectWizardScenario(scenarioId);
+        wizardModal.open = true;
+      };
+      const runWizardPreflight = async (checkBss = false) => {
+        if (!wizardModal.form.memberIds.length) {
+          wizardModal.preflight = null;
+          return;
+        }
+        if (checkBss) wizardModal.testingBss = true;
+        else wizardModal.preflighting = true;
+        try {
+          const res = await API.postJSON('rotation_wizard_preflight', {
+            memberIds: wizardModal.form.memberIds,
+            checkBss
+          });
+          wizardModal.preflight = res.data;
+          if (checkBss) {
+            const okCnt = (res.data?.bssChecks || []).filter((c) => c.ok).length;
+            const totalCnt = (res.data?.bssChecks || []).length;
+            notifyToast(`BSS 账单权限检测完成：${okCnt}/${totalCnt} 个账号通过`, okCnt === totalCnt ? 'success' : 'warning');
+          }
+        } catch (err) {
+          notifyToast(err.message || '预检请求失败，请重试', 'error');
+        } finally {
+          wizardModal.testingBss = false;
+          wizardModal.preflighting = false;
+        }
+      };
+      const toggleWizardMember = (accId) => {
+        wizardModal.membersTouched = true;
+        const idx = wizardModal.form.memberIds.indexOf(accId);
+        if (idx >= 0) wizardModal.form.memberIds.splice(idx, 1);
+        else wizardModal.form.memberIds.push(accId);
+        runWizardPreflight(false);
+      };
+      const resolvedWizardCurrency = computed(() => {
+        const raw = (wizardModal.form.budgetCurrency || '').toUpperCase();
+        if (raw === 'USD' || raw === 'CNY') return raw;
+        const accByKey = new Map((config.value.Accounts || []).map((a) => [a.groupKey, a]));
+        for (const id of wizardModal.form.memberIds) {
+          const inst = instances.value.find((i) => i.id === id);
+          const g = inst && accByKey.get(inst.groupKey);
+          if (g) return (g.siteType === 'china' || g.siteType === 'domestic') ? 'CNY' : 'USD';
+        }
+        return 'USD';
+      });
+      const wizardCoverageEstimate = computed(() => {
+        const picked = instances.value.filter((i) => wizardModal.form.memberIds.includes(i.id));
+        const accByKey = new Map((config.value.Accounts || []).map((a) => [a.groupKey, a]));
+        const billingIds = new Set();
+        let totalTrafficRemain = 0;
+        let currentMonthSpent = 0;
+        const poolSeen = new Set();
+        for (const inst of picked) {
+          const g = accByKey.get(inst.groupKey);
+          const bid = g?.ownerKey ? `owner:${g.ownerKey}|${g.siteType}` : `${g?.AccessKeyId || inst.groupKey}|${g?.siteType || 'international'}`;
+          if (!billingIds.has(bid)) {
+            billingIds.add(bid);
+            if (g?.billing?.monthly_cost != null) currentMonthSpent += Number(g.billing.monthly_cost) || 0;
+          }
+          const p = rowPool(inst);
+          if (p && !poolSeen.has(p.groupKey)) {
+            poolSeen.add(p.groupKey);
+            if (p.available) totalTrafficRemain += Number(p.remaining) || 0;
+          }
+        }
+        const uniqueAccs = billingIds.size;
+        const limit = Number(wizardModal.form.budgetLimit) || 0;
+        const totalCap = uniqueAccs * limit;
+        const curr = resolvedWizardCurrency.value;
+        const refDaily = curr === 'CNY' ? 0.15 : 0.02;
+        const estDays = refDaily > 0 ? Math.floor(totalCap / refDaily) : 0;
+        return {
+          count: picked.length,
+          uniqueAccs,
+          totalCap,
+          curr,
+          estDays,
+          coversFullMonth: estDays >= 31,
+          totalTrafficRemain,
+          currentMonthSpent
+        };
+      });
+      const wizardNextStep = async () => {
+        if (wizardModal.step === 1) {
+          wizardModal.step = 2;
+          if (wizardModal.form.memberIds.length) await runWizardPreflight(false);
+          return;
+        }
+        if (wizardModal.step === 2) {
+          if (!wizardModal.form.memberIds.length) { notifyToast('请至少勾选一台服务器', 'warning'); return; }
+          if (wizardModal.preflighting) return;
+          if (!wizardModal.preflight) await runWizardPreflight(false);
+          if (wizardModal.preflight?.occupiedCount > 0) {
+            notifyToast('所选实例中包含已在启用的旧编排组成员，请先取消勾选', 'warning');
+            return;
+          }
+          wizardModal.step = 3;
+          return;
+        }
+        if (wizardModal.step === 3) {
+          const f = wizardModal.form;
+          if (!f.name.trim()) { notifyToast('请填写新编排组名称', 'warning'); return; }
+          if (f.mode === 'budget' && !(Number(f.budgetLimit) > 0)) {
+            notifyToast('单号月费切换红线必须大于 0', 'warning');
+            return;
+          }
+          if (f.fallbackIp.trim() && !f.domainRecord.trim()) {
+            notifyToast('设置备用 IPv4 时必须填写共享域名', 'warning');
+            return;
+          }
+          if (f.enableHealthCheck) {
+            const p = Number(f.hcPort);
+            if (!Number.isInteger(p) || p < 1 || p > 65535) {
+              notifyToast('业务探活端口需在 1–65535 之间', 'warning');
+              return;
+            }
+          }
+          wizardModal.step = 4;
+        }
+      };
+      const copyBssRamPolicy = () => {
+        const policy = JSON.stringify({
+          Version: '1',
+          Statement: [{
+            Effect: 'Allow',
+            Action: ['bssopenapi:QueryAccountBalance', 'bssopenapi:QueryBillOverview', 'bssopenapi:DescribeInstanceBill', 'bssopenapi:DescribeSplitItemBill'],
+            Resource: '*'
+          }]
+        }, null, 2);
+        copyText(policy, '最小只读 BSS 账单 RAM 权限策略 JSON 已复制');
+      };
+      const submitRotationWizard = async (simulateOnly = false) => {
+        const f = wizardModal.form;
+        if (!f.name.trim()) { notifyToast('请填写编排组名称', 'warning'); return; }
+        if (f.memberIds.length < 1) { notifyToast('请至少勾选一台服务器', 'warning'); return; }
+        if (wizardModal.preflight?.occupiedCount > 0) {
+          notifyToast('所选实例中包含已在启用的旧编排组成员，请先取消勾选，切勿影响既有编排组', 'warning');
+          return;
+        }
+          const resolvedMode = (wizardModal.scenario === 'shift_ha' && f.shiftScheduleType === 'failover') ? 'failover' : f.mode;
+          if (resolvedMode === 'budget' && !(Number(f.budgetLimit) > 0)) {
+            notifyToast('单号月费切换红线必须大于 0', 'warning');
+            return;
+          }
+          wizardModal.busy = true;
+          try {
+            const n = f.memberIds.length;
+            const members = f.memberIds.map((accId, idx) => {
+              const m = {
+                accountId: accId,
+                priority: idx + 1,
+                slotName: `节点 ${idx + 1}`,
+                offAction: (resolvedMode === 'budget' || f.applyStopCharging) ? 'stop' : 'keep',
+                disabled: false
+              };
+              if (resolvedMode === 'shift' && f.shiftScheduleType === 'timetable') {
+                const startMin = Math.round((idx * 1440) / n);
+                const endMin = Math.round(((idx + 1) * 1440) / n);
+                const fmtM = (mm) => mm >= 1440 ? '24:00' : `${String(Math.floor(mm / 60)).padStart(2, '0')}:${String(mm % 60).padStart(2, '0')}`;
+                m.startTime = fmtM(startMin);
+                m.endTime = fmtM(endMin);
+              } else if (resolvedMode === 'shift' && f.shiftScheduleType === 'month') {
+                m.startDay = Math.floor((idx * 31) / n) + 1;
+                m.endDay = idx === n - 1 ? 31 : Math.max(m.startDay, Math.floor(((idx + 1) * 31) / n));
+              }
+              return m;
+            });
+            const plan = {
+              port: Number(f.port) || 0,
+              grace: Number(f.grace) || 0,
+              warm: 0,
+              cooldown: 60,
+              simulate: !!simulateOnly,
+              hours: [],
+              cycle: (resolvedMode === 'shift' && f.shiftScheduleType === 'month') ? 'month' : 'day',
+              evalIntervalHours: (resolvedMode === 'balance' || (resolvedMode === 'budget' && f.budgetStrategy === 'equalize')) ? (f.evalIntervalHours === 0 ? 0 : (Number(f.evalIntervalHours) || 1)) : 0,
+              failoverEnabled: true
+            };
+            if (resolvedMode === 'budget') {
+              plan.budgetLimit = Number(f.budgetLimit);
+              plan.budgetCurrency = f.budgetCurrency || '';
+              plan.budgetStrategy = f.budgetStrategy || 'relay';
+              plan.budgetDiff = Number(f.budgetDiff) || 0.05;
+              plan.budgetIncludeUnposted = !!f.budgetIncludeUnposted;
+              plan.budgetBasis = f.budgetBasis || 'pretax';
+              plan.budgetExhaustedAction = f.budgetExhaustedAction || 'stop_all';
+              plan.budgetRefreshMinutes = Number(f.budgetRefreshMinutes) || 15;
+            }
+            if (f.enableHealthCheck) {
+              plan.healthCheck = {
+                enabled: true,
+                protocol: f.hcProtocol || 'tcp',
+                port: Number(f.hcPort) || 443,
+                path: f.hcPath || '/',
+                intervalSec: Number(f.hcIntervalSec) || 60,
+                timeoutSec: 5,
+                failThreshold: Number(f.hcFailThreshold) || 3,
+                action: f.hcAction || 'failover'
+              };
+            }
+            const res = await API.postJSON('apply_rotation_wizard', {
+              enableBilling: resolvedMode === 'budget' && !!f.enableBilling,
+              applyStopCharging: !!f.applyStopCharging,
+              group: {
+                name: f.name.trim(),
+                mode: resolvedMode,
+                enabled: true,
+                shiftHours: Number(f.shiftHours) || 12,
+                balanceDiffGb: Number(f.balanceDiffGb) || 10,
+                domainRecord: f.domainRecord.trim(),
+                dnsMode: f.dnsMode || 'single_active',
+                dnsProxied: !!f.dnsProxied,
+                fallbackIp: f.fallbackIp.trim(),
+                plan,
+                members
+              }
+            });
+            const extraNote = (res.notes || []).length ? (' · ' + res.notes.join('；')) : '';
+            notifyToast((simulateOnly ? '已以模拟预演模式创建：' : '已创建并启用：') + f.name.trim() + extraNote, 'success', 4500);
+            wizardModal.open = false;
+            await Promise.all([fetchConfig(true), fetchRotationGroups(), fetchStatusData(), fetchKeepalives().catch(() => {}), fetchDNSRecords().catch(() => {})]);
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          wizardModal.busy = false;
+        }
+      };
+
+      // --- F1: Cloud Orphan Resource Audit & Safe Cleanup ---
+      const orphanAudit = reactive({ scanning: false, scannedAt: 0, items: [], wasteByCurrency: {}, warnings: [], error: '', cleaningKey: '' });
+      const scanOrphanResources = async () => {
+        orphanAudit.scanning = true;
+        orphanAudit.error = '';
+        try {
+          const res = await API.postJSON('scan_orphan_resources', {});
+          orphanAudit.items = res.items || [];
+          orphanAudit.wasteByCurrency = res.wasteByCurrency || {};
+          orphanAudit.warnings = res.warnings || [];
+          orphanAudit.scannedAt = res.scannedAt || Math.floor(Date.now() / 1000);
+          notifyToast(orphanAudit.items.length ? `扫描完成，检出 ${orphanAudit.items.length} 项潜在隐形扣费资源` : '体检通过，未发现闲置 EIP / 未挂载云盘或普通停机扣费项', orphanAudit.items.length ? 'warning' : 'success');
+        } catch (err) {
+          orphanAudit.error = err.message;
+          notifyToast(err.message, 'error');
+        } finally {
+          orphanAudit.scanning = false;
+        }
+      };
+      const cleanupOrphanItem = async (item) => {
+        const res = await askConfirm({
+          title: item.cleanupLabel || '确认清理资源',
+          message: `目标：${item.name} (${item.resourceId})\n所属账号：${item.groupRemark} · ${item.regionId}\n说明：${item.detail}\n\n${item.kind === 'keep_charging_stopped' ? '将把该实例停机偏好设为 StopCharging 节省停机（不打断运行中的业务）。' : '释放/删除云端资源不可逆，请确认该资源不再被业务使用！'}`,
+          confirmText: item.cleanupLabel || '确认清理',
+          danger: item.kind !== 'keep_charging_stopped'
+        });
+        if (!res.ok) return;
+        const key = `${item.kind}:${item.resourceId}`;
+        orphanAudit.cleaningKey = key;
+        try {
+          const out = await API.postJSON('cleanup_orphan_resource', {
+            kind: item.kind,
+            resourceId: item.resourceId,
+            groupKey: item.groupKey,
+            regionId: item.regionId,
+            accountId: item.accountId || 0
+          });
+          notifyToast(out.message || '清理完成', 'success');
+          orphanAudit.items = orphanAudit.items.filter((x) => !(x.kind === item.kind && x.resourceId === item.resourceId));
+          const nextWaste = {};
+          for (const rem of orphanAudit.items) {
+            if (rem.estMonthlyWaste > 0) {
+              const c = rem.currency || 'USD';
+              nextWaste[c] = (nextWaste[c] || 0) + Number(rem.estMonthlyWaste);
+            }
+          }
+          orphanAudit.wasteByCurrency = nextWaste;
+          await fetchStatusData().catch(() => {});
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          orphanAudit.cleaningKey = '';
+        }
+      };
+
+      // --- F3: DNS Provider Connection Test ---
+      const dnsTestState = reactive({ busy: false, ok: false, message: '' });
+      const testDNSConnection = async () => {
+        dnsTestState.busy = true;
+        dnsTestState.message = '';
+        try {
+          const d = config.value.Ddns || {};
+          const provider = d.provider || 'cloudflare';
+          const payload = { provider, domain: d.domain || '' };
+          if (provider === 'cloudflare') {
+            payload.zone_id = d.cloudflare?.zone_id || '';
+            payload.token = d.cloudflare?.token || '';
+          } else {
+            payload.id = d[provider]?.id || '';
+            payload.secret = d[provider]?.secret || '';
+          }
+          const res = await API.postJSON('test_dns_connection', payload);
+          dnsTestState.ok = true;
+          dnsTestState.message = res.message || 'DNS 凭据与域名验证通过';
+          notifyToast(dnsTestState.message, 'success');
+        } catch (err) {
+          dnsTestState.ok = false;
+          dnsTestState.message = err.message;
+          notifyToast(err.message, 'error');
+        } finally {
+          dnsTestState.busy = false;
+        }
+      };
+
+      // --- F5: Multi-Select Batch Instance Actions & SSH Config Export ---
+      const selectedInstanceIds = ref([]);
+      const batchBusy = ref(false);
+      watch(visibleInstances, (list) => {
+        if (!selectedInstanceIds.value.length) return;
+        const allowed = new Set(list.map((i) => i.id));
+        const filtered = selectedInstanceIds.value.filter((id) => allowed.has(id));
+        if (filtered.length !== selectedInstanceIds.value.length) {
+          selectedInstanceIds.value = filtered;
+        }
+      });
+      const allVisibleSelected = computed(() => {
+        const list = visibleInstances.value;
+        return list.length > 0 && list.every((i) => selectedInstanceIds.value.includes(i.id));
+      });
+      const toggleSelectInstance = (id) => {
+        const idx = selectedInstanceIds.value.indexOf(id);
+        if (idx >= 0) selectedInstanceIds.value.splice(idx, 1);
+        else selectedInstanceIds.value.push(id);
+      };
+      const toggleSelectAllVisible = () => {
+        if (allVisibleSelected.value) selectedInstanceIds.value = [];
+        else selectedInstanceIds.value = visibleInstances.value.map((i) => i.id);
+      };
+      const clearInstanceSelection = () => { selectedInstanceIds.value = []; };
+      const runBatchAction = async (op, extra = {}) => {
+        const ids = selectedInstanceIds.value.slice();
+        if (!ids.length) { notifyToast('请先勾选至少一台实例', 'warning'); return; }
+        const opLabels = { start: '批量开机', stop: '批量省钱停机', reboot: '批量重启', set_stop_mode: '批量设置停机偏好', set_maintenance: extra.minutes ? '批量开启维护接管' : '批量解除维护接管' };
+        const res = await askConfirm({
+          title: opLabels[op] || '批量操作',
+          message: `确定对已勾选的 ${ids.length} 台实例执行「${opLabels[op] || op}」？`,
+          confirmText: '确认执行',
+          danger: op === 'stop' || op === 'reboot'
+        });
+        if (!res.ok) return;
+        batchBusy.value = true;
+        try {
+          const out = await API.postJSON('batch_instance_action', { ids, op, ...extra });
+          notifyToast(out.message || '批量操作已提交', out.failed > 0 ? 'warning' : 'success', 4000);
+          selectedInstanceIds.value = [];
+          await fetchStatusData();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          batchBusy.value = false;
+        }
+      };
+      const exportSSHConfig = (onlySelected = false) => {
+        if (privacy.value) {
+          notifyToast('当前处于隐私打码模式，请先取消打码后再导出真实 IP 的 SSH Config', 'warning');
+          return;
+        }
+        const source = onlySelected && selectedInstanceIds.value.length
+          ? instances.value.filter((i) => selectedInstanceIds.value.includes(i.id))
+          : visibleInstances.value;
+        const lines = ['# Generated by ECS Controller', ''];
+        let count = 0;
+        for (const inst of source) {
+          if (!inst.publicIp) continue;
+          const alias = String(inst.instanceName || inst.remark || inst.instanceId || ('ecs-' + inst.id))
+            .replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || ('ecs-' + inst.id);
+          lines.push(`Host ${alias}`);
+          lines.push(`    HostName ${inst.publicIp}`);
+          lines.push(`    User root`);
+          lines.push(`    # Region: ${inst.regionId}  Instance: ${inst.instanceId}`);
+          lines.push('');
+          count++;
+        }
+        if (!count) { notifyToast('没有包含公网 IP 的实例可供导出', 'warning'); return; }
+        const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'ecs-ssh-config';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 15000);
+        notifyToast(`已导出 ${count} 台节点的 SSH Config`, 'success');
+      };
+      const exportInstancesCSV = (onlySelected = false) => {
+        const source = onlySelected && selectedInstanceIds.value.length
+          ? instances.value.filter((i) => selectedInstanceIds.value.includes(i.id))
+          : visibleInstances.value;
+        const rows = [['实例名称', '实例ID', '地域', '状态', '公网IP', '带宽(Mbps)', '本月出站(GB)', '归属策略']];
+        for (const inst of source) {
+          rows.push([
+            privacy.value ? '***' : (inst.instanceName || inst.instanceId),
+            privacy.value ? '***' : inst.instanceId,
+            inst.regionId || '',
+            statusText(inst.status),
+            privacy.value ? '***' : (inst.publicIp || ''),
+            inst.internetMaxBandwidthOut || 0,
+            Number(inst.effectiveTrafficUsed ?? inst.trafficUsed ?? 0).toFixed(2),
+            ownerBadgeText(inst)
+          ]);
+        }
+        const csvStr = window.ECSInsights?.csv ? window.ECSInsights.csv(rows) : rows.map((r) => r.join(',')).join('\n');
+        const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'ecs-instances.csv';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 15000);
+        notifyToast(`已导出 ${source.length} 条实例清单`, 'success');
       };
       const deleteRotationGroup = async (rg) => {
         const res = await askConfirm({ title: '删除编排组', message: `确定删除编排组「${rg.name}」？不会影响实例本身。`, confirmText: '删除', danger: true });
@@ -2206,7 +2945,7 @@
         try {
           await API.postJSON('delete_rotation_group', { id: rg.id });
           notifyToast('编排组已删除', 'success');
-          await fetchRotationGroups();
+          await Promise.all([fetchRotationGroups(), fetchDNSRecords().catch(() => {}), fetchKeepalives().catch(() => {}), fetchStatusData().catch(() => {})]);
         } catch (err) {
           notifyToast(err.message, 'error');
         }
@@ -2407,10 +3146,15 @@
 
       // --- Billing Details Modal ---
       let billSequence=0;
-      const billingModal = reactive({ open: false, acc: null, loading: false, error: '', data: null, days: 7 });
+      const billingModal = reactive({ open: false, groupKey: '', fallbackAcc: null, loading: false, error: '', data: null, days: 7 });
+      const billingModalAcc = computed(() =>
+        (config.value.Accounts || []).find((a) => a.groupKey === billingModal.groupKey) || billingModal.fallbackAcc
+      );
       const openBillingDetails = async (acc, days = 7) => {
+        if (!acc) return;
         const request=++billSequence;
-        billingModal.acc = acc;
+        billingModal.groupKey = acc.groupKey || '';
+        billingModal.fallbackAcc = acc;
         billingModal.days = days;
         billingModal.open = true;
         billingModal.loading = true;
@@ -2452,6 +3196,8 @@
           await persistConfig('系统设置已保存', 'settings');
           savedThreshold.value=config.value.traffic_threshold;
           savedAction.value=config.value.threshold_action;
+          passwordLoginEnabled.value = config.value.password_login_enabled !== false;
+          passkeyEnabled.value = (config.value.passkey_count || 0) > 0;
           sim.result=null;
           brand.name = config.value.AppBrand?.name || 'ECS 控制台';
           brand.logo_url = config.value.AppBrand?.logo_url || '';
@@ -2496,6 +3242,11 @@
         const cur = config.value.Notification.webhook.body || '';
         config.value.Notification.webhook.body = cur + token;
       };
+      const onWebhookPresetChange = () => {
+        if (config.value.Notification?.webhook?.preset !== 'custom') {
+          config.value.Notification.webhook.body = '';
+        }
+      };
 
       // --- API Keys ---
       const newKeyForm = reactive({ name: '', scopes: 'read', busy: false, createdRawKey: '' });
@@ -2515,7 +3266,7 @@
         }
       };
       const revokeAPIKey = async (k) => {
-        const res = await askConfirm({ title: '吊销 API 密钥', message: `吊销后使用「${k.name} (${k.keyPrefix}...)」的外部小组件或脚本将立即失去访问权限。`, confirmText: '确认吊销', danger: true });
+        const res = await askConfirm({ title: '吊销 API 密钥', message: `吊销后使用「${k.name} (${k.keyPrefix})」的外部小组件或脚本将立即失去访问权限。`, confirmText: '确认吊销', danger: true });
         if (!res.ok) return;
         try {
           await API.postJSON('revoke_api_key', { id: k.id });
@@ -2559,6 +3310,13 @@
           const url = `${res.url}&v=${Date.now()}`;
           config.value.AppBrand.logo_url = url;
           brand.logo_url = url;
+          try {
+            const base = JSON.parse(configBaseline.value || '{}');
+            if (base && typeof base === 'object') {
+              base.AppBrand = { ...(base.AppBrand || {}), logo_url: url };
+              configBaseline.value = JSON.stringify(base);
+            }
+          } catch (_) {}
           notifyToast('品牌 Logo 已上传', 'success');
         } catch (err) {
           notifyToast(err.message, 'error');
@@ -2626,6 +3384,7 @@
           backupState.restoreFile = null;
           notifyToast(res.message || '恢复成功，请重新登录', 'success', 6000);
           handleLogoutLocal();
+          await refreshAuthCapabilities();
         } catch (err) {
           notifyToast(err.message, 'error');
         } finally {
@@ -2635,16 +3394,18 @@
 
       const closeAllModals = () => {
         bwModal.open = false;
-        historyModal.open = false;
         probeModal.open = false;
         closeEipModal();
         keepaliveModal.open = false;
         closeCreateModal();
         spotModal.open = false;
         rotationModal.open = false;
+        wizardModal.open = false;
+        selectedInstanceIds.value = [];
         accountModal.open = false;
-        billSequence++;billingModal.open = false;billingModal.data=null;billingModal.acc=null;
-        confirmDialog.open = false;
+        billSequence++;billingModal.open = false;billingModal.data=null;billingModal.groupKey='';billingModal.fallbackAcc=null;
+        if (confirmDialog.open || confirmDialog.resolver) resolveConfirm(false);
+        else confirmDialog.open = false;
         closeInstanceDrawer();
         closePalette();
       };
@@ -2672,19 +3433,19 @@
         } else if (tab === 'settings') {
           if (settingsSubTab.value === 'ddns') await Promise.all([fetchDNSRecords(), fetchRotationGroups()]);
           if (settingsSubTab.value === 'apikeys') await fetchAPIKeys();
-          if (settingsSubTab.value === 'security') await fetchSessions();
+          if (settingsSubTab.value === 'security') await Promise.all([fetchSessions(), fetchPasskeys()]);
         }
       });
 
       watch(settingsSubTab, async (sub) => {
         if (sub === 'ddns') await Promise.all([fetchDNSRecords(), fetchRotationGroups()]);
         if (sub === 'apikeys') await fetchAPIKeys();
-        if (sub === 'security') await fetchSessions();
+        if (sub === 'security') await Promise.all([fetchSessions(), fetchPasskeys()]);
       });
 
       watch(poolKey,()=>{ if(loggedIn.value)fetchOverviewCharts().catch(e=>{readError.value=e.message}) });
       watch(dashboardChartRange, () => nextTick(() => renderDashboardCharts()));
-      for(const el of [trendChartEl,drawerChartEl,historyChartEl])watch(el,(next,prev)=>{if(prev&&prev!==next)Charts.dispose(prev)});
+      for(const el of [trendChartEl,drawerChartEl])watch(el,(next,prev)=>{if(prev&&prev!==next)Charts.dispose(prev)});
       watch([booting, loggedIn, trendChartEl], () => {
         if (!booting.value && loggedIn.value && activeTab.value === 'dashboard') {
           nextTick(() => renderDashboardCharts());
@@ -2695,11 +3456,9 @@
           nextTick(() => renderDashboardCharts());
         }
       });
-      watch(() => historyModal.range, () => nextTick(() => renderHistoryModalChart()));
       watch(drawerChartRange, () => nextTick(() => renderDrawerChart()));
       watch(isDark, () => nextTick(() => {
         renderDashboardCharts();
-        renderHistoryModalChart();
         renderDrawerChart();
       }));
 
@@ -2708,7 +3467,7 @@
         applyTheme();
         nextTick(() => {
           renderDashboardCharts();
-          renderHistoryModalChart();
+          renderDrawerChart();
         });
       };
 
@@ -2738,7 +3497,7 @@
           if (paletteOpen.value) { closePalette(); return; }
           if (confirmDialog.open) { resolveConfirm(false); return; }
           if(tasks.open){tasks.open=false;return}
-          for(const modal of [bwModal,probeModal,keepaliveModal,spotModal,rotationModal,accountModal,billingModal,historyModal]){
+          for(const modal of [bwModal,probeModal,keepaliveModal,spotModal,rotationModal,wizardModal,accountModal,billingModal]){
             if(modal.open){modal.open=false;return}
           }
           if(eipModal.open){closeEipModal();return}
@@ -2758,6 +3517,18 @@
       };
 
       let clockTickTimer = null;
+      const refreshAuthCapabilities = async () => {
+        const init = await API.getJSON('check_init', {}, { skipAuthHook: true });
+        initialized.value = !!init.initialized;
+        passwordLoginEnabled.value = init.password_login_enabled !== false;
+        passkeyEnabled.value = !!init.passkey_enabled;
+        if (init.brand) {
+          brand.name = init.brand.name || 'ECS 控制台';
+          brand.logo_url = init.brand.logo_url || '';
+        }
+        return init;
+      };
+
       onMounted(async () => {
         clockTickTimer = setInterval(() => { if (!document.hidden) nowTick.value = Math.floor(Date.now() / 1000); }, 15000);
         reducedMedia.addEventListener?.("change",reducedChanged);
@@ -2775,15 +3546,7 @@
         });
 
         try {
-          const init = await API.getJSON('check_init', {}, { skipAuthHook: true });
-          initialized.value = !!init.initialized;
-          passwordLoginEnabled.value = init.password_login_enabled !== false;
-          passkeyEnabled.value = !!init.passkey_enabled;
-          if (init.brand) {
-            brand.name = init.brand.name || 'ECS 控制台';
-            brand.logo_url = init.brand.logo_url || '';
-
-          }
+          await refreshAuthCapabilities();
           if (initialized.value) {
             const auth = await API.getJSON('check_login', {}, { skipAuthHook: true });
             if (auth.csrf_token) API.setCsrfToken(auth.csrf_token);
@@ -2808,7 +3571,6 @@
         stopPolling();
         logController.dispose();
         Charts.dispose(trendChartEl.value);
-        Charts.dispose(historyChartEl.value);
         Charts.dispose(drawerChartEl.value);
         window.matchMedia?.('(prefers-color-scheme: dark)')?.removeEventListener?.('change', handleMediaTheme);
         document.removeEventListener('visibilitychange', handleVisibility);
@@ -2828,7 +3590,7 @@
         themeMode, isDark, setTheme, cycleTheme, themeText, uiStyle, setUiStyle, styleMenuOpen, themeList, currentThemeMeta, motion, allowMotion, nav, privacy, togglePrivacy, showBrand, displayedLogo, logoChoice, logos, logo, bandwidth, poolIndex, rowPool, shortcutKey, pageTitle,
         readError,backupStatus,activity,pools,poolKey,summary,displayUsedGb,multiPool,protectionLabel,poolProtection,gb,issue,regionName,meterState,poolWarning,poolWarnings,
         alertList,visibleInstances,sparkline,lastSample,costLabel,trendPoints,
-        privateText,safeLog,accountTotal,protectedName,protectClick,localGif,gifSelected,useGif,selectPortrait,importLogoGif,removeLogoGif,savedThreshold,savedAction,openInstanceLogs,
+        privateText,safeLog,accountTotal,protectedName,protectClick,localGif,gifSelected,useGif,selectPortrait,importLogoGif,removeLogoGif,savedThreshold,savedAction,savedBillingEnabled,openInstanceLogs,
         reloadView,tasks,showTasks,resumeTask,revealTask,sim,simulate,uploadBackup,toggleDay,recommended,recommendQuota,discover,
         // auth
         booting, initialized, loggedIn, passwordLoginEnabled, passkeyEnabled, passkeySupported,
@@ -2844,32 +3606,35 @@
         drawerOpen, drawerInst, drawerChartRange, drawerChartEl, drawerHistoryLoading, openInstanceDrawer, closeInstanceDrawer,
         paletteOpen, paletteQuery, paletteInputEl, openPalette, closePalette, paletteMatchedInstances, paletteActions, runPaletteAction,
         // charts
-        overviewCharts, dashboardChartRange, trendChartEl, historyChartEl,
+        overviewCharts, dashboardChartRange, trendChartEl,
         // extra data
         rotationGroups, rotationSubView, keepaliveRules, dnsRecords, spotTemplates, apiKeys, sessions, nowTick,
         // logs
         logController, LogView,
         // formatting & helpers
-        formatGB, formatPct, formatRate, formatTime, formatCountdown, formatCurrencyValue, formatBillingAmount,
-        statusText, statusBadgeClass, softBreakerLabel, thresholdActionLabel, rotationModeLabel, ownerBadgeText, ownerBadgeClass, copyText,
-        // instance actions
-        syncAllInstances, runMonitorNow, updatePreferredStopMode, refreshInstance, controlInstance, rebootInstance, replaceInstanceIP,
+        formatGB, formatPct, formatRate, formatTime, formatCountdown, formatCurrencyValue, formatBillingAmount, formatMoneyPrecise,
+        statusText, statusBadgeClass, softBreakerLabel, thresholdActionLabel, rotationModeLabel, ddnsConfigured, goConfigureDDNS, ownerBadgeText, ownerBadgeClass, healthStateLabel, healthStateClass, copyText,
+        // instance actions & F5 batch
+        syncAllInstances, runMonitorNow, updatePreferredStopMode, refreshInstance, controlInstance, rebootInstance, replaceInstanceIP, startFreshEipReplace,
         openVnc, recoverSoftBreaker, releaseInstance,
-        // modals
+        selectedInstanceIds, allVisibleSelected, batchBusy, toggleSelectInstance, toggleSelectAllVisible, clearInstanceSelection, runBatchAction, exportSSHConfig, exportInstancesCSV,
+        // modals & wizard & F1/F3/F4/F6
         bwModal, openBandwidthModal, saveBandwidth,
-        historyModal, openHistoryModal,
         probeModal, openProbeModal, generateProbeToken, saveProbeSettings, removeProbe,
-        eipModal, closeEipModal, refreshEipPreview, submitEipReplace, rollbackRetainedEip, releaseRetainedEip, isTerminalEipState, eipStateLabel,
-        keepaliveModal, openKeepaliveModal, saveKeepaliveModal, toggleKeepaliveEnabled, removeKeepaliveRule,
-        dnsForm, draggingDnsId, formatDnsTargetValue, saveDNSRecordForm, quickBindDNSRecord, syncOneDNSRecord, syncAllDNSRecordsNow, removeDNSRecord, onDnsDragStart, onDnsDrop,
+        eipModal, closeEipModal, refreshEipPreview, submitEipReplace, retryFailedEip, rollbackRetainedEip, releaseRetainedEip, isTerminalEipState, eipStateLabel,
+        keepaliveModal, openKeepaliveModal, onKeepaliveAccountChange, saveKeepaliveModal, toggleKeepaliveEnabled, removeKeepaliveRule,
+        dnsForm, dnsTestState, testDNSConnection, draggingDnsId, formatDnsTargetValue, editDNSRecord, cancelEditDNSRecord, saveDNSRecordForm, quickBindDNSRecord, syncOneDNSRecord, syncAllDNSRecordsNow, removeDNSRecord, onDnsDragStart, onDnsDrop,
         createModal, openCreateModal, onCreateAccountChange, fetchCreateDiskOptions, previewCreateECS, submitCreateECS, closeCreateModal,
-        spotModal, openSpotModalForInstance, editSpotTemplate, saveSpotTemplate, deleteSpotTemplate, triggerSpotRebuild,
-        rotationModal, draggingRotMemberIdx, openRotationModal, toggleRotationMember, moveRotationMember, onRotMemberDrop, equalSplitShiftHours, equalSplitShiftDays, shiftSchedulePreview, rotationTimelineSegments, saveRotationGroup, switchRotationNow, deleteRotationGroup,
+        spotModal, openSpotModalForInstance, editSpotTemplate, onSpotOsChange, saveSpotTemplate, deleteSpotTemplate, triggerSpotRebuild,
+        rotationModal, draggingRotMemberIdx, openRotationModal, toggleRotationMember, moveRotationMember, onRotMemberDrop, equalSplitShiftHours, equalSplitShiftDays, shiftSchedulePreview, rotationTimelineSegments, saveRotationGroup, switchRotationNow, probeRotationHealthNow, deleteRotationGroup,
+        WIZARD_SCENARIOS, wizardModal, wizardSelectableInstances, resolvedWizardCurrency, openRotationWizard, selectWizardScenario, toggleWizardMember, runWizardPreflight, wizardCoverageEstimate, wizardNextStep, copyBssRamPolicy, submitRotationWizard,
+        refreshingBilling, refreshAllBilling, orphanAudit, scanOrphanResources, cleanupOrphanItem,
         accountModal, openAccountModal, isWeekdaySelected, toggleWeekday, runAccountPermissionTest, saveAccountModal, deleteAccountGroup, syncAccountGroup, restoreScheduleBlock,
-        billingModal, openBillingDetails, billingGroupedDays, describeBillingItem,
-        // settings & keys & sessions & backup
-        savingSettings, saveSystemSettings, testingChannel, testNotification, insertWebhookVar,
+        billingModal, billingModalAcc, openBillingDetails, billingGroupedDays, describeBillingItem,
+        // settings & keys & sessions & passkeys & backup
+        savingSettings, saveSystemSettings, testingChannel, testNotification, insertWebhookVar, onWebhookPresetChange,
         newKeyForm, createAPIKey, revokeAPIKey, revokeSession, revokeOtherSessions,
+        passkeys, passkeyBusy, newPasskeyName, editingPasskeyId, editingPasskeyName, fetchPasskeys, startRenamePasskey, saveRenamePasskey, deletePasskey,
         uploadLogoFile, backupCurrentPassword, backupState, createBackup, restoreBackup
       };
     }

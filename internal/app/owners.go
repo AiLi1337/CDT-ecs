@@ -17,6 +17,8 @@ func OwnerLabel(kind string) string {
 		return "主备切换"
 	case "runtime":
 		return "时长均衡"
+	case "budget":
+		return "预算接力"
 	case "keepalive":
 		return "单机保活"
 	default:
@@ -49,7 +51,7 @@ func ComputeInstanceOwners(accounts []Account, groups []RotationGroup, keepalive
 			}
 			mode := g.Mode
 			switch mode {
-			case "shift", "balance", "failover", "runtime":
+			case "shift", "balance", "failover", "runtime", "budget":
 			default:
 				mode = "shift"
 			}

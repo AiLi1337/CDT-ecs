@@ -17,6 +17,7 @@ func (s *Server) fx() map[string]any {
 var preferenceDefaults = map[string]string{
 	"monitor_alerts": "0", "auto_rate": "0", "dry_run": "0", "burst_mbps": "0", "spot_notice": "0", "spot_failover": "0", "cost_history": "0", "cost_alerts": "0", "usd_rate": "6.7088", "hour_price": "0", "event_format": "", "tg_extra": "",
 	"route_traffic": "mail,tg,web,bark", "route_ops": "mail,tg,web,bark", "route_cost": "mail,tg,web,bark", "route_spot": "mail,tg,web,bark",
+	"quiet_hours_enabled": "0", "quiet_hours_start": "23:00", "quiet_hours_end": "08:00",
 }
 
 func (s *Server) saveInsights(w http.ResponseWriter, data map[string]any) {
@@ -67,6 +68,15 @@ func (s *Server) saveInsights(w http.ResponseWriter, data map[string]any) {
 					s.error(w, 400, "无效通知渠道")
 					return
 				}
+			}
+		case "quiet_hours_start", "quiet_hours_end":
+			if strings.TrimSpace(v) == "" {
+				s.error(w, 400, "免打扰时段不能为空，应为 HH:MM")
+				return
+			}
+			if _, err := app.ParseClockMinutes(v, k == "quiet_hours_end"); err != nil {
+				s.error(w, 400, "免打扰时段格式错误，应为 HH:MM")
+				return
 			}
 		default:
 			if v != "0" && v != "1" {

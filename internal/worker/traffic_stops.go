@@ -93,14 +93,28 @@ func (w *Worker) checkTrafficStops(ctx context.Context, now time.Time) {
 				w.observeStop(ctx, *a, now)
 				continue
 			}
-			if a.InstanceStatus == "Running" && now.Unix()-attempt.RequestedAt >= 20 && a.ScheduleBlockedByTraffic && !w.passive(id, now) && !w.Store.Fixed(id) && w.Store.GetSetting("threshold_action", "stop_and_notify") == "stop_and_notify" {
-				// A lower or unavailable reading is never a reason to run keep-alive here.
+			if a.InstanceStatus == "Running" {
+				thresholdAction := w.Store.GetSetting("threshold_action", "stop_and_notify")
 				limit := w.Store.PoolLimit(*a)
 				threshold := numberValue(w.Store.GetSetting("traffic_threshold", "95"))
 				month := app.BillingNow(now).Format("2006-01")
 				cmsOK := a.TrafficAPIStatus == "ok" && a.TrafficBillingMonth == month && now.Unix()-w.Store.Observation(id).LastGood <= 120
+				if !a.ScheduleBlockedByTraffic || w.Store.Fixed(id) || thresholdAction != "stop_and_notify" || limit <= 0 {
+					_ = w.Store.ClearTrafficStop(*a)
+					continue
+				}
 				if limit > 0 && threshold > 0 && threshold <= 100 {
-					w.applyTrafficProtection(ctx, c, a, now, threshold, "stop_and_notify", w.Store.GetSetting("shutdown_mode", "KeepCharging"), a.TrafficUsed, cmsOK, false, false)
+					used, _, avail := w.protectionTrafficAt(ctx, c, *a, a.TrafficUsed, cmsOK, now)
+					if avail && used < limit*threshold/100 {
+						_ = w.Store.ClearTrafficStop(*a)
+						continue
+					}
+				}
+				if now.Unix()-attempt.RequestedAt >= 20 && !w.passive(id, now) {
+					// A lower or unavailable reading is never a reason to run keep-alive here.
+					if limit > 0 && threshold > 0 && threshold <= 100 {
+						w.applyTrafficProtection(ctx, c, a, now, threshold, "stop_and_notify", w.Store.GetSetting("shutdown_mode", "KeepCharging"), a.TrafficUsed, cmsOK, false, false)
+					}
 				}
 			}
 		}

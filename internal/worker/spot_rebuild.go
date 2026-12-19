@@ -95,36 +95,19 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 	if tpl.PublicIPMode != "eip" && tpl.Bandwidth > 100 {
 		return fmt.Errorf("普通公网新建带宽超过文档上限，未修改原配置，请核对模板")
 	}
-	zoneID := tpl.ZoneID
-	if zoneID == "" {
-		if spotPreflight, ok := client.(cloud.SpotPreflightClient); ok {
-			if zones, zErr := spotPreflight.DescribeAvailableZonesWithSpot(ctx, region, tpl.InstanceType, tpl.DiskCategory, tpl.SpotStrategy); zErr == nil && len(zones) > 0 {
-				zoneID = stringOr(zones[0], "ZoneId", stringOr(zones[0], "zoneId", ""))
-			}
-		}
-		if zoneID == "" {
-			zones, zErr := client.DescribeZones(ctx, region)
-			if zErr != nil || len(zones) == 0 {
-				_ = w.Store.RecordSpotRebuildAttempt(tpl.ID, 0, "", "", "无可用区库存", now)
-				return fmt.Errorf("抢占式重建选择可用区失败: %v", zErr)
-			}
-			zoneID = stringOr(zones[0], "ZoneId", stringOr(zones[0], "zoneId", ""))
+
+	// Build candidate instance types queue: primary type first, then configured fallbacks (F8).
+	candidateTypes := []string{strings.TrimSpace(tpl.InstanceType)}
+	for _, fb := range tpl.FallbackInstanceTypes {
+		if v := strings.TrimSpace(fb); v != "" && v != candidateTypes[0] {
+			candidateTypes = append(candidateTypes, v)
 		}
 	}
 
-	vpcID, vswitchID, sgID := tpl.VPCID, tpl.VSwitchID, tpl.SecurityGroupID
-	if vpcID == "" || vswitchID == "" || sgID == "" {
-		if networkClient, ok := client.(cloud.NetworkClient); ok {
-			vpcID, vswitchID, sgID, err = networkClient.PrepareNetworkForPort(ctx, region, "192.168.0.0/16", zoneID, tpl.ClientCIDR, tpl.LoginPort)
-		} else {
-			vpcID, vswitchID, sgID, err = client.PrepareNetwork(ctx, region, "192.168.0.0/16", zoneID, tpl.ClientCIDR)
-		}
-		if err != nil {
-			_ = w.Store.RecordSpotRebuildAttempt(tpl.ID, 0, "", "", err.Error(), now)
-			return fmt.Errorf("抢占式重建准备网络失败: %w", err)
-		}
+	loginPort := tpl.LoginPort
+	if loginPort <= 0 {
+		loginPort = loginPortForOS(tpl.OSKey)
 	}
-
 	imageID := tpl.ImageID
 	if imageID == "" {
 		if preflight, ok := client.(cloud.PreflightClient); ok {
@@ -147,30 +130,153 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 		instName = "spot-" + app.BillingNow(now).Format("0102-1504")
 	}
 
-	run, err := client.RunInstances(ctx, cloud.RunRequest{
-		RegionID:        region,
-		ZoneID:          zoneID,
-		InstanceType:    tpl.InstanceType,
-		ImageID:         imageID,
-		InstanceName:    instName,
-		VPCID:           vpcID,
-		VSwitchID:       vswitchID,
-		SecurityGroupID: sgID,
-		Bandwidth:       tpl.Bandwidth,
-		DiskSize:        tpl.DiskSize,
-		DiskCategory:    tpl.DiskCategory,
-		PublicIPMode:    tpl.PublicIPMode,
-		Password:        password,
-		LoginPort:       tpl.LoginPort,
-		ClientToken:     job.JobID,
-		SpotStrategy:    tpl.SpotStrategy,
-		SpotPriceLimit:  tpl.SpotPriceLimit,
-		SpotDuration:    tpl.SpotDuration,
-	})
-	if err != nil {
-		_ = w.Store.RecordSpotRebuildAttempt(tpl.ID, 0, "", "", err.Error(), now)
-		return fmt.Errorf("抢占式实例重建失败: %w", err)
+	type attemptChoice struct {
+		instType string
+		zoneID   string
 	}
+	attempts := make([]attemptChoice, 0, len(candidateTypes)*2)
+	for _, candType := range candidateTypes {
+		var zones []string
+		if tpl.ZoneID != "" && candType == candidateTypes[0] {
+			zones = append(zones, tpl.ZoneID)
+		}
+		if spotPreflight, ok := client.(cloud.SpotPreflightClient); ok {
+			if zList, zErr := spotPreflight.DescribeAvailableZonesWithSpot(ctx, region, candType, tpl.DiskCategory, tpl.SpotStrategy); zErr == nil {
+				for _, z := range zList {
+					if zid := stringOr(z, "ZoneId", stringOr(z, "zoneId", "")); zid != "" {
+						dup := false
+						for _, cur := range zones {
+							if cur == zid {
+								dup = true
+								break
+							}
+						}
+						if !dup {
+							zones = append(zones, zid)
+						}
+					}
+				}
+			}
+		}
+		if len(zones) == 0 {
+			if tpl.ZoneID != "" {
+				zones = append(zones, tpl.ZoneID)
+			} else if zList, zErr := client.DescribeZones(ctx, region); zErr == nil {
+				for _, z := range zList {
+					if zid := stringOr(z, "ZoneId", stringOr(z, "zoneId", "")); zid != "" {
+						zones = append(zones, zid)
+						if len(zones) >= 2 {
+							break
+						}
+					}
+				}
+			}
+		}
+		for i, zid := range zones {
+			if i >= 2 && candType != candidateTypes[0] {
+				break
+			}
+			attempts = append(attempts, attemptChoice{instType: candType, zoneID: zid})
+		}
+	}
+	if len(attempts) == 0 {
+		_ = w.Store.RecordSpotRebuildAttempt(tpl.ID, 0, "", "", "无可用区库存", now)
+		return fmt.Errorf("抢占式重建未找到可用区或可用规格库存")
+	}
+
+	type createdNet struct {
+		vpcID     string
+		vswitchID string
+		sgID      string
+		ready     bool
+	}
+	createdByZone := map[string]*createdNet{}
+	var orphanNets []createdNet
+	var run cloud.RunResult
+	var zoneID, chosenType, vpcID, vswitchID, sgID string
+	var runErr error
+	for idx, att := range attempts {
+		zoneID = att.zoneID
+		chosenType = att.instType
+		vpcID, vswitchID, sgID = tpl.VPCID, tpl.VSwitchID, tpl.SecurityGroupID
+		// Only reuse template's VSwitch if attempting the template's original zone.
+		if tpl.ZoneID != "" && zoneID != tpl.ZoneID {
+			vswitchID = ""
+		}
+		if vpcID == "" || vswitchID == "" || sgID == "" {
+			if cachedNet, ok := createdByZone[zoneID]; ok && cachedNet.ready {
+				vpcID, vswitchID, sgID = cachedNet.vpcID, cachedNet.vswitchID, cachedNet.sgID
+			} else {
+				var cVPC, cVS, cSG string
+				if networkClient, ok := client.(cloud.NetworkClient); ok {
+					cVPC, cVS, cSG, runErr = networkClient.PrepareNetworkForPort(ctx, region, "192.168.0.0/16", zoneID, tpl.ClientCIDR, loginPort)
+				} else {
+					cVPC, cVS, cSG, runErr = client.PrepareNetwork(ctx, region, "192.168.0.0/16", zoneID, tpl.ClientCIDR)
+				}
+				if runErr != nil {
+					if cVPC != "" || cVS != "" || cSG != "" {
+						orphanNets = append(orphanNets, createdNet{vpcID: cVPC, vswitchID: cVS, sgID: cSG})
+					}
+					continue
+				}
+				vpcID, vswitchID, sgID = cVPC, cVS, cSG
+				createdByZone[zoneID] = &createdNet{vpcID: cVPC, vswitchID: cVS, sgID: cSG, ready: true}
+			}
+		}
+		clientToken := job.JobID
+		if idx > 0 {
+			clientToken = fmt.Sprintf("%s-fb%d", job.JobID, idx)
+		}
+		run, runErr = client.RunInstances(ctx, cloud.RunRequest{
+			RegionID:        region,
+			ZoneID:          zoneID,
+			InstanceType:    chosenType,
+			ImageID:         imageID,
+			InstanceName:    instName,
+			VPCID:           vpcID,
+			VSwitchID:       vswitchID,
+			SecurityGroupID: sgID,
+			Bandwidth:       tpl.Bandwidth,
+			DiskSize:        tpl.DiskSize,
+			DiskCategory:    tpl.DiskCategory,
+			PublicIPMode:    tpl.PublicIPMode,
+			Password:        password,
+			LoginPort:       loginPort,
+			ClientToken:     clientToken,
+			SpotStrategy:    tpl.SpotStrategy,
+			SpotPriceLimit:  tpl.SpotPriceLimit,
+			SpotDuration:    tpl.SpotDuration,
+		})
+		if runErr == nil {
+			if chosenType != tpl.InstanceType || (tpl.ZoneID != "" && zoneID != tpl.ZoneID) {
+				w.Store.AddLog("info", fmt.Sprintf("抢占式重建自动兜底成功：模板 #%d 由备选规格 %s（%s）创建 %s", tpl.ID, chosenType, zoneID, run.InstanceID))
+			}
+			break
+		}
+		w.Store.AddLog("warning", fmt.Sprintf("抢占式重建尝试规格 %s（%s）失败，继续尝试下一个兜底项: %v", chosenType, zoneID, runErr))
+	}
+	// Clean up every newly created network not bound to the winning instance so we never leak VPC quota.
+	for z, cn := range createdByZone {
+		if runErr == nil && z == zoneID && cn.vpcID == vpcID && cn.vswitchID == vswitchID && cn.sgID == sgID {
+			continue
+		}
+		orphanNets = append(orphanNets, *cn)
+	}
+	for _, on := range orphanNets {
+		if on.vpcID == "" && on.vswitchID == "" && on.sgID == "" {
+			continue
+		}
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if cErr := client.CleanupNetwork(cleanCtx, region, on.vpcID, on.vswitchID, on.sgID); cErr != nil {
+			w.Store.AddLog("warning", fmt.Sprintf("清理抢占式重建未用网络资源 (%s/%s/%s) 失败: %v", on.vpcID, on.vswitchID, on.sgID, cErr))
+		}
+		cancel()
+	}
+	if runErr != nil {
+		_ = w.Store.RecordSpotRebuildAttempt(tpl.ID, 0, "", "", runErr.Error(), now)
+		return fmt.Errorf("抢占式实例重建失败（已尝试 %d 个规格/可用区组合）: %w", len(attempts), runErr)
+	}
+	tpl.InstanceType = chosenType
 
 	if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
 		if waitErr := adv.WaitInstanceReady(ctx, region, run.InstanceID, 45*time.Second); waitErr != nil {
@@ -293,6 +399,9 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 	}
 	if err := w.syncDDNSAccount(ctx, account); err != nil {
 		return fmt.Errorf("实例已创建，域名未同步: %w", err)
+	}
+	if err := w.SyncBoundDNSForAccount(ctx, account, true, false); err != nil {
+		w.Store.AddLog("warning", fmt.Sprintf("抢占式重建完成，但绑定域名同步失败 [%s]: %v", run.InstanceID, err))
 	}
 	w.Store.AddLog("info", fmt.Sprintf("抢占式实例已自动重建成功：%s（IP: %s）", run.InstanceID, publicIP))
 	reason := strings.TrimSpace(payload.Reason)

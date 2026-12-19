@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -34,6 +36,10 @@ func (s *Server) rebootInstance(w http.ResponseWriter, data map[string]any) {
 	}
 	if a.CloudPresence == "missing" {
 		s.error(w, http.StatusConflict, "云端实例不存在")
+		return
+	}
+	if a.InstanceStatus == "Releasing" || s.Store.AccountHasCriticalEIPSwitch(a.ID) {
+		s.error(w, http.StatusConflict, "实例正在释放或更换公网 IP，暂不支持重启")
 		return
 	}
 	client := s.clientForAccount(*a)
@@ -71,6 +77,10 @@ func (s *Server) modifyBandwidth(w http.ResponseWriter, data map[string]any) {
 	a, err := s.Store.Account(id, false)
 	if err != nil {
 		s.error(w, http.StatusNotFound, "实例不存在")
+		return
+	}
+	if a.CloudPresence == "missing" || a.InstanceStatus == "Releasing" || s.Store.AccountHasCriticalEIPSwitch(a.ID) {
+		s.error(w, http.StatusConflict, "实例当前状态暂不支持调整带宽")
 		return
 	}
 	client := s.clientForAccount(*a)
@@ -159,11 +169,23 @@ func (s *Server) getSpotTemplates(w http.ResponseWriter) {
 }
 
 func (s *Server) saveSpotTemplate(w http.ResponseWriter, data map[string]any) {
-	raw, _ := json.Marshal(data)
+	payload := make(map[string]any, len(data))
+	for k, v := range data {
+		payload[k] = v
+	}
+	var rawFallbackStr string
+	if rawFB, ok := payload["fallbackInstanceTypes"].(string); ok {
+		rawFallbackStr = strings.TrimSpace(rawFB)
+		delete(payload, "fallbackInstanceTypes")
+	}
+	raw, _ := json.Marshal(payload)
 	var tpl app.SpotTemplate
 	if err := json.Unmarshal(raw, &tpl); err != nil {
 		s.error(w, http.StatusBadRequest, "模板参数无效")
 		return
+	}
+	if rawFallbackStr != "" {
+		tpl.FallbackInstanceTypes = []string{rawFallbackStr}
 	}
 	if tpl.SpotDuration < 0 || tpl.SpotDuration > 1 || (tpl.SpotStrategy == "SpotWithPriceLimit" && tpl.SpotPriceLimit <= 0) {
 		s.error(w, 400, "请检查出价和保护期")
@@ -260,11 +282,151 @@ func (s *Server) getRotationGroups(w http.ResponseWriter) {
 		s.error(w, http.StatusInternalServerError, "读取编排组失败")
 		return
 	}
+	s.enrichRotationGroups(list)
 	plans := map[int64]string{}
 	for _, v := range list {
 		plans[v.ID] = s.Store.GetSetting(fmt.Sprint("plan_", v.ID), "")
 	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "data": list, "plans": plans})
+}
+
+func (s *Server) enrichRotationGroups(list []app.RotationGroup) {
+	if len(list) == 0 {
+		return
+	}
+	now := time.Now()
+	curMonth := app.BillingNow(now).Format("2006-01")
+	groups, _ := s.Store.LoadGroups()
+	accounts, _ := s.Store.LoadAccounts(false)
+	probes, _ := s.Store.ListProbes()
+
+	accMap := make(map[int64]app.Account, len(accounts))
+	for _, a := range accounts {
+		accMap[a.ID] = a
+	}
+	groupByKey := make(map[string]app.AccountGroup, len(groups))
+	for _, g := range groups {
+		groupByKey[g.GroupKey] = g
+	}
+	probeByAcc := make(map[int64]app.TrafficProbe, len(probes))
+	for _, p := range probes {
+		probeByAcc[p.AccountID] = p
+	}
+
+	// Warm cold CDT caches for account pools referenced by rotation members (bounded timeout, deduplicated by PoolID).
+	cdtTTL := max(5*time.Minute, min(30*time.Minute, time.Duration(s.Store.Interval()+60)*time.Second))
+	warmed := map[string]bool{}
+	for _, rg := range list {
+		for _, m := range rg.Members {
+			a, ok := accMap[m.AccountID]
+			if !ok || s.Store.Fixed(a.ID) {
+				continue
+			}
+			g, hasGroup := groupByKey[a.GroupKey]
+			if !hasGroup {
+				continue
+			}
+			scope := g.PoolID()
+			if scope == "" || warmed[scope] {
+				continue
+			}
+			warmed[scope] = true
+			if _, ok := s.Store.GetSharedBillingCache(scope, "cdt_traffic", curMonth, cdtTTL); ok {
+				continue
+			}
+			cli := s.clientForAccount(app.Account{
+				AccessKeyID:     g.AccessKeyID,
+				AccessKeySecret: g.AccessKeySecret,
+				RegionID:        g.RegionID,
+				SiteType:        g.SiteType,
+			})
+			if cli == nil {
+				continue
+			}
+			cctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			traffic, err := cli.GetTraffic(cctx, g.RegionID)
+			cancel()
+			if err == nil && traffic >= 0 && !math.IsNaN(traffic) && !math.IsInf(traffic, 0) {
+				_ = s.Store.SetSharedBillingCache(scope, "cdt_traffic", curMonth, map[string]any{"traffic": traffic})
+				_ = s.Store.SetBillingCache(a.ID, "cdt_traffic", curMonth, map[string]any{"traffic": traffic})
+			}
+		}
+	}
+
+	poolList := s.pools(groups, accounts, probeByAcc, now)
+	poolByGroupKey := make(map[string]*quotaPool, len(groups))
+	for _, p := range poolList {
+		for _, key := range p.Members {
+			poolByGroupKey[key] = p
+		}
+	}
+	poolInstCount := map[*quotaPool]int{}
+	for _, a := range accounts {
+		if a.CloudPresence == "missing" || a.InstanceID == "" || s.Store.Fixed(a.ID) {
+			continue
+		}
+		if p := poolByGroupKey[a.GroupKey]; p != nil {
+			poolInstCount[p]++
+		}
+	}
+
+	for gi := range list {
+		for mi := range list[gi].Members {
+			m := &list[gi].Members[mi]
+			a, ok := accMap[m.AccountID]
+			if !ok {
+				continue
+			}
+			instUsed := a.TrafficUsed
+			if p, hasP := probeByAcc[a.ID]; hasP && p.Enabled && p.Online && p.BillingMonth == curMonth && p.LastReportAt > 0 && now.Unix()-p.LastReportAt <= 300 && app.BillingNow(time.Unix(p.LastReportAt, 0)).Format("2006-01") == curMonth {
+				apiAvail := a.TrafficAPIStatus == "ok" && (a.TrafficBillingMonth == curMonth || a.TrafficBillingMonth == "")
+				if worker.ProbeGuardValid(p.EffectiveGB, a.TrafficUsed, s.Store.PoolLimit(a), apiAvail) && p.EffectiveGB > instUsed {
+					instUsed = p.EffectiveGB
+				}
+			}
+			m.InstanceTrafficUsed = instUsed
+
+			if qp := poolByGroupKey[a.GroupKey]; qp != nil && !s.Store.Fixed(a.ID) {
+				m.PoolTrafficMax = qp.Max
+				m.PoolTrafficUsed = qp.Used
+				m.PoolRemaining = qp.Remaining
+				m.PoolAvailable = qp.Available
+				m.PoolShared = len(qp.Members) > 1 || poolInstCount[qp] > 1
+				if qp.Available {
+					m.TrafficUsed = qp.Used
+				}
+				if qp.Max > 0 {
+					m.MaxTraffic = qp.Max
+				}
+				continue
+			}
+
+			limit := s.Store.PoolLimit(a)
+			if limit <= 0 {
+				limit = a.MaxTraffic
+			}
+			used := instUsed
+			avail := a.TrafficAPIStatus == "ok" || a.TrafficAPIStatus == "fallback_cdt" || instUsed > 0
+			if !s.Store.Fixed(a.ID) {
+				if scope := s.Store.PoolKeyForAccount(a); scope != "" {
+					if c, ok := s.Store.GetSharedBillingCache(scope, "cdt_traffic", curMonth, cdtTTL); ok {
+						cdt := numberFloat(c["traffic"])
+						if cdt > used {
+							used = cdt
+						}
+						avail = true
+					}
+				}
+			}
+			m.PoolTrafficMax = limit
+			m.PoolTrafficUsed = used
+			m.PoolRemaining = max(0, limit-used)
+			m.PoolAvailable = avail && limit > 0
+			m.TrafficUsed = used
+			m.MaxTraffic = limit
+		}
+	}
+	s.enrichRotationGroupBudgetsAndPools(list, accMap, groupByKey, poolByGroupKey, now)
 }
 
 func (s *Server) saveRotationGroup(w http.ResponseWriter, data map[string]any) {
@@ -574,8 +736,8 @@ func (s *Server) handleV1Summary(w http.ResponseWriter) {
 		}
 		used, cdt, cms, probeGB := p.Used, p.CDT, p.CMS, p.Probe
 		var balance, monthlyCost any
-		currency := map[bool]string{true: "USD", false: "CNY"}[g.SiteType == "international"]
-		bssScope := g.AccessKeyID + "|" + g.SiteType
+		currency := map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(g.SiteType) == "international"]
+		bssScope := app.BillingScopeKey(g.AccessKeyID, g.SiteType)
 		if cached, ok := s.Store.GetSharedBillingCache(bssScope, "balance", "", 24*time.Hour); ok {
 			balance = cached["balance"]
 			if c := stringValue(cached["currency"]); c != "" {

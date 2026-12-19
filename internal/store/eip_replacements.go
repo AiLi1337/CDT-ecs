@@ -121,7 +121,7 @@ func (s *Store) GetLatestEIPReplacement(accountID int64) (*app.EIPReplacement, m
 }
 
 func (s *Store) ListActiveOrKeptEIPReplacements() (map[int64]app.EIPReplacement, error) {
-	rows, err := s.DB.Query(`SELECT ` + eipSelectCols + ` FROM eip_replacements WHERE state NOT IN ('completed','rolled_back','failed') ORDER BY id ASC`)
+	rows, err := s.DB.Query(`SELECT ` + eipSelectCols + ` FROM eip_replacements WHERE id IN (SELECT MAX(id) FROM eip_replacements GROUP BY account_id) AND state NOT IN ('completed','rolled_back') ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}

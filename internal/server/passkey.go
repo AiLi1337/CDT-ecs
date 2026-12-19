@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/clawpai/CDT-ecs/internal/app"
+	"github.com/clawpai/CDT-ecs/internal/store"
 	"github.com/go-webauthn/webauthn/protocol"
 	webauthn "github.com/go-webauthn/webauthn/webauthn"
 )
@@ -178,11 +180,58 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusInternalServerError, "Passkey 凭据编码失败")
 		return
 	}
-	if err := s.Store.SavePasskeyCredential(credentialID(credential.ID), string(data)); err != nil {
+	deviceName := strings.TrimSpace(r.URL.Query().Get("name"))
+	if err := s.Store.SavePasskeyCredentialWithName(credentialID(credential.ID), string(data), deviceName); err != nil {
 		s.error(w, http.StatusBadRequest, "这个 Passkey 已经注册过了，或保存失败")
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "count": s.Store.PasskeyCount()})
+}
+
+func (s *Server) listPasskeys(w http.ResponseWriter) {
+	list, err := s.Store.ListPasskeyMeta()
+	if err != nil {
+		s.error(w, http.StatusInternalServerError, "读取通行密钥列表失败")
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": list, "count": len(list)})
+}
+
+func (s *Server) renamePasskey(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["id"], 0))
+	name := strings.TrimSpace(stringValue(data["name"]))
+	if id <= 0 || name == "" {
+		s.error(w, http.StatusBadRequest, "请填写有效的设备备注名称")
+		return
+	}
+	if err := s.Store.RenamePasskey(id, name); err != nil {
+		s.error(w, http.StatusBadRequest, "更新通行密钥备注失败: "+err.Error())
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (s *Server) deletePasskey(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["id"], 0))
+	if id <= 0 {
+		s.error(w, http.StatusBadRequest, "缺少通行密钥 ID")
+		return
+	}
+	s.Store.ActionMu.Lock()
+	passwordEnabled := s.passwordLoginEnabled()
+	err := s.Store.DeletePasskeyGuarded(id, passwordEnabled)
+	remaining := s.Store.PasskeyCount()
+	s.Store.ActionMu.Unlock()
+	if errors.Is(err, store.ErrLastPasskeyLocked) {
+		s.error(w, http.StatusConflict, "当前已关闭密码登录，不能删除最后一枚通行密钥（请先开启密码登录或绑定新设备）")
+		return
+	}
+	if err != nil {
+		s.error(w, http.StatusNotFound, "通行密钥不存在或已删除")
+		return
+	}
+	s.Store.AddLog("info", fmt.Sprintf("已移除通行密钥设备 #%d", id))
+	s.json(w, http.StatusOK, map[string]any{"success": true, "count": remaining})
 }
 
 func (s *Server) passkeyLoginStart(w http.ResponseWriter, r *http.Request) {

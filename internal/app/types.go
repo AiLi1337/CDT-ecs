@@ -240,8 +240,9 @@ type SpotTemplate struct {
 	Enabled           bool    `json:"enabled"`
 	RegionID          string  `json:"regionId"`
 	ZoneID            string  `json:"zoneId"`
-	InstanceType      string  `json:"instanceType"`
-	ImageID           string  `json:"imageId"`
+	InstanceType          string   `json:"instanceType"`
+	FallbackInstanceTypes []string `json:"fallbackInstanceTypes,omitempty"`
+	ImageID               string   `json:"imageId"`
 	OSKey             string  `json:"osKey"`
 	InstanceName      string  `json:"instanceName"`
 	VPCID             string  `json:"vpcId"`
@@ -268,70 +269,158 @@ type SpotTemplate struct {
 	UpdatedAt         int64   `json:"updatedAt"`
 }
 
+type RotationHealthCheck struct {
+	Enabled       bool   `json:"enabled,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`      // "tcp" | "http" | "https"
+	Port          int    `json:"port,omitempty"`          // 1..65535
+	Path          string `json:"path,omitempty"`          // for http/https, default "/"
+	IntervalSec   int    `json:"intervalSec,omitempty"`   // 30..3600, default 60
+	TimeoutSec    int    `json:"timeoutSec,omitempty"`    // 2..30, default 5
+	FailThreshold int    `json:"failThreshold,omitempty"` // 1..10, default 3
+	Action        string `json:"action,omitempty"`        // "alert_only" | "failover"
+}
+
+type RotationHealthStatus struct {
+	State           string `json:"state"` // "ok" | "degraded" | "failed" | "unknown" | "paused"
+	TargetAccountID int64  `json:"targetAccountId,omitempty"`
+	TargetIP        string `json:"targetIp,omitempty"`
+	LatencyMS       int64  `json:"latencyMs,omitempty"`
+	ConsecutiveFail int    `json:"consecutiveFail,omitempty"`
+	FailThreshold   int    `json:"failThreshold,omitempty"`
+	LastCheckAt     int64  `json:"lastCheckAt,omitempty"`
+	LastOKAt        int64  `json:"lastOkAt,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
+}
+
+type RotationPoolSummary struct {
+	TrafficPoolCount      int      `json:"trafficPoolCount"`
+	TrafficAvailable      bool     `json:"trafficAvailable"`
+	TotalTrafficUsedGB    float64  `json:"totalTrafficUsedGb"`
+	TotalTrafficMaxGB     float64  `json:"totalTrafficMaxGb"`
+	TotalTrafficRemainGB  float64  `json:"totalTrafficRemainingGb"`
+	DailyTrafficBurnGB    *float64 `json:"dailyTrafficBurnGb,omitempty"`
+	TrafficDaysLeft       *float64 `json:"trafficDaysLeft,omitempty"`
+	CoversMonthEndTraffic *bool    `json:"coversMonthEndTraffic,omitempty"`
+	BillingAccountCount   int      `json:"billingAccountCount"`
+	BillingAvailable      bool     `json:"billingAvailable"`
+	BudgetCurrency        string   `json:"budgetCurrency,omitempty"`
+	MixedCurrency         bool     `json:"mixedCurrency,omitempty"`
+	TotalSpent            float64  `json:"totalSpent"`
+	TotalUnpostedEst      float64  `json:"totalUnpostedEst,omitempty"`
+	TotalRoundDown        float64  `json:"totalRoundDown"`
+	TotalOutstanding      float64  `json:"totalOutstanding"`
+	TotalBudgetCap        float64  `json:"totalBudgetCap,omitempty"`
+	TotalBudgetRemaining  float64  `json:"totalBudgetRemaining,omitempty"`
+	DailyCostBurn         *float64 `json:"dailyCostBurn,omitempty"`
+	CostDaysLeft          *float64 `json:"costDaysLeft,omitempty"`
+	CoversMonthEndBudget  *bool    `json:"coversMonthEndBudget,omitempty"`
+	RemainingDaysInMonth  int      `json:"remainingDaysInMonth"`
+}
+
 type RotationPlan struct {
-	Port              int     `json:"port"`
-	Grace             int     `json:"grace"`
-	Warm              int     `json:"warm"`
-	Cooldown          int     `json:"cooldown"`
-	Hours             []int64 `json:"hours"`
-	Simulate          bool    `json:"simulate"`
-	Cycle             string  `json:"cycle,omitempty"`       // "day" | "month"
-	WindowStart       string  `json:"windowStart,omitempty"` // "HH:MM"
-	WindowEnd         string  `json:"windowEnd,omitempty"`   // "HH:MM" (supports 24:00 & cross-midnight)
-	EvalIntervalHours int     `json:"evalIntervalHours,omitempty"`
-	FailoverEnabled   *bool   `json:"failoverEnabled,omitempty"`
+	Port                  int                  `json:"port"`
+	Grace                 int                  `json:"grace"`
+	Warm                  int                  `json:"warm"`
+	Cooldown              int                  `json:"cooldown"`
+	Hours                 []int64              `json:"hours"`
+	Simulate              bool                 `json:"simulate"`
+	Cycle                 string               `json:"cycle,omitempty"`                 // "day" | "month"
+	WindowStart           string               `json:"windowStart,omitempty"`           // "HH:MM"
+	WindowEnd             string               `json:"windowEnd,omitempty"`             // "HH:MM" (supports 24:00 & cross-midnight)
+	EvalIntervalHours     int                  `json:"evalIntervalHours,omitempty"`
+	FailoverEnabled       *bool                `json:"failoverEnabled,omitempty"`
+	BudgetLimit           float64              `json:"budgetLimit,omitempty"`           // per-account monthly switching threshold
+	BudgetCurrency        string               `json:"budgetCurrency,omitempty"`        // "" (auto) | "USD" | "CNY"
+	BudgetStrategy        string               `json:"budgetStrategy,omitempty"`        // "relay" (default) | "equalize"
+	BudgetDiff            float64              `json:"budgetDiff,omitempty"`            // min gap for equalize
+	BudgetIncludeUnposted *bool                `json:"budgetIncludeUnposted,omitempty"` // default true for budget mode
+	BudgetBasis           string               `json:"budgetBasis,omitempty"`           // "pretax" (default) | "outstanding"
+	BudgetExhaustedAction string               `json:"budgetExhaustedAction,omitempty"` // "stop_all" (default) | "keep_lowest"
+	BudgetRefreshMinutes  int                  `json:"budgetRefreshMinutes,omitempty"`  // default 15
+	HealthCheck           *RotationHealthCheck `json:"healthCheck,omitempty"`
 }
 type RotationGroup struct {
-	Plan              RotationPlan     `json:"plan"`
-	FallbackIP        string           `json:"fallbackIp,omitempty"`
-	ID                int64            `json:"id"`
-	Name              string           `json:"name"`
-	Mode              string           `json:"mode"` // "shift" | "balance" | "failover" | "runtime"
-	Enabled           bool             `json:"enabled"`
-	ShiftHours        int              `json:"shiftHours"`
-	BalanceDiffGB     float64          `json:"balanceDiffGb"`
-	Cycle             string           `json:"cycle,omitempty"`
-	WindowStart       string           `json:"windowStart,omitempty"`
-	WindowEnd         string           `json:"windowEnd,omitempty"`
-	EvalIntervalHours int              `json:"evalIntervalHours,omitempty"`
-	DomainRecord      string           `json:"domainRecord"`
-	DNSMode           string           `json:"dnsMode"` // "single_active" | "round_robin"
-	DNSProxied        bool             `json:"dnsProxied"`
-	ActiveAccountID   int64            `json:"activeAccountId"`
-	LastSwitchAt      int64            `json:"lastSwitchAt"`
-	LastSwitchNote    string           `json:"lastSwitchNote"`
-	NextSwitchAt      int64            `json:"nextSwitchAt,omitempty"`
-	NextEvalAt        int64            `json:"nextEvalAt,omitempty"`
-	Phase             string           `json:"phase,omitempty"`
-	BoundDomains      []string         `json:"boundDomains,omitempty"`
-	Members           []RotationMember `json:"members"`
-	CreatedAt         int64            `json:"createdAt"`
-	UpdatedAt         int64            `json:"updatedAt"`
+	Plan              RotationPlan          `json:"plan"`
+	FallbackIP        string                `json:"fallbackIp,omitempty"`
+	ID                int64                 `json:"id"`
+	Name              string                `json:"name"`
+	Mode              string                `json:"mode"` // "shift" | "balance" | "failover" | "runtime" | "budget"
+	Enabled           bool                  `json:"enabled"`
+	ShiftHours        int                   `json:"shiftHours"`
+	BalanceDiffGB     float64               `json:"balanceDiffGb"`
+	Cycle             string                `json:"cycle,omitempty"`
+	WindowStart       string                `json:"windowStart,omitempty"`
+	WindowEnd         string                `json:"windowEnd,omitempty"`
+	EvalIntervalHours int                   `json:"evalIntervalHours,omitempty"`
+	DomainRecord      string                `json:"domainRecord"`
+	DNSMode           string                `json:"dnsMode"` // "single_active" | "round_robin"
+	DNSProxied        bool                  `json:"dnsProxied"`
+	ActiveAccountID   int64                 `json:"activeAccountId"`
+	LastSwitchAt      int64                 `json:"lastSwitchAt"`
+	LastSwitchNote    string                `json:"lastSwitchNote"`
+	NextSwitchAt      int64                 `json:"nextSwitchAt,omitempty"`
+	NextEvalAt        int64                 `json:"nextEvalAt,omitempty"`
+	Phase             string                `json:"phase,omitempty"`
+	BoundDomains      []string              `json:"boundDomains,omitempty"`
+	PoolSummary       *RotationPoolSummary  `json:"poolSummary,omitempty"`
+	HealthStatus      *RotationHealthStatus `json:"healthStatus,omitempty"`
+	Members           []RotationMember      `json:"members"`
+	CreatedAt         int64                 `json:"createdAt"`
+	UpdatedAt         int64                 `json:"updatedAt"`
 }
 
 type RotationMember struct {
-	ID            int64   `json:"id"`
-	RotationID    int64   `json:"rotationId"`
-	AccountID     int64   `json:"accountId"`
-	Priority      int     `json:"priority"`
-	SlotName      string  `json:"slotName,omitempty"`
-	Hours         float64 `json:"hours,omitempty"`
-	StartTime     string  `json:"startTime,omitempty"`
-	EndTime       string  `json:"endTime,omitempty"`
-	StartDay      int     `json:"startDay,omitempty"`
-	EndDay        int     `json:"endDay,omitempty"`
-	OffAction     string  `json:"offAction,omitempty"` // "keep" | "stop"
-	Disabled      bool    `json:"disabled,omitempty"`
-	Enabled       *bool   `json:"enabled,omitempty"`
-	InstanceID    string  `json:"instanceId,omitempty"`
-	InstanceName  string  `json:"instanceName,omitempty"`
-	Remark        string  `json:"remark,omitempty"`
-	RegionID      string  `json:"regionId,omitempty"`
-	PublicIP      string  `json:"publicIp,omitempty"`
-	Status        string  `json:"status,omitempty"`
-	TrafficUsed   float64 `json:"trafficUsed,omitempty"`
-	MaxTraffic    float64 `json:"maxTraffic,omitempty"`
-	TrafficLocked bool    `json:"trafficLocked,omitempty"`
+	ID                  int64    `json:"id"`
+	RotationID          int64    `json:"rotationId"`
+	AccountID           int64    `json:"accountId"`
+	Priority            int      `json:"priority"`
+	SlotName            string   `json:"slotName,omitempty"`
+	Hours               float64  `json:"hours,omitempty"`
+	StartTime           string   `json:"startTime,omitempty"`
+	EndTime             string   `json:"endTime,omitempty"`
+	StartDay            int      `json:"startDay,omitempty"`
+	EndDay              int      `json:"endDay,omitempty"`
+	OffAction           string   `json:"offAction,omitempty"` // "keep" | "stop"
+	Disabled            bool     `json:"disabled,omitempty"`
+	Enabled             *bool    `json:"enabled,omitempty"`
+	InstanceID          string   `json:"instanceId,omitempty"`
+	InstanceName        string   `json:"instanceName,omitempty"`
+	Remark              string   `json:"remark,omitempty"`
+	RegionID            string   `json:"regionId,omitempty"`
+	SiteType            string   `json:"siteType,omitempty"`
+	SpotStrategy        string   `json:"spotStrategy,omitempty"`
+	PreferredStopMode   string   `json:"preferredStopMode,omitempty"`
+	PublicIP            string   `json:"publicIp,omitempty"`
+	Status              string   `json:"status,omitempty"`
+	TrafficUsed         float64  `json:"trafficUsed,omitempty"`
+	MaxTraffic          float64  `json:"maxTraffic,omitempty"`
+	InstanceTrafficUsed float64  `json:"instanceTrafficUsed,omitempty"`
+	PoolTrafficUsed     float64  `json:"poolTrafficUsed,omitempty"`
+	PoolTrafficMax      float64  `json:"poolTrafficMax,omitempty"`
+	PoolRemaining       float64  `json:"poolRemaining,omitempty"`
+	PoolAvailable       bool     `json:"poolAvailable,omitempty"`
+	PoolShared          bool     `json:"poolShared,omitempty"`
+	TrafficLocked       bool     `json:"trafficLocked,omitempty"`
+	CostAvailable       bool     `json:"costAvailable,omitempty"`
+	CostShared          bool     `json:"costShared,omitempty"`
+	CostCurrency        string   `json:"costCurrency,omitempty"`
+	AccountSpent        float64  `json:"accountSpent,omitempty"`
+	AccountUnpostedEst  float64  `json:"accountUnpostedEst,omitempty"`
+	AccountEffective    float64  `json:"accountEffectiveCost,omitempty"`
+	AccountRoundDown    float64  `json:"accountRoundDown,omitempty"`
+	AccountOutstanding  float64  `json:"accountOutstanding,omitempty"`
+	AccountDailyBurn    *float64 `json:"accountDailyBurn,omitempty"`
+	AccountDaysLeft     *float64 `json:"accountDaysLeft,omitempty"`
+	CostFetchedAt       int64    `json:"costFetchedAt,omitempty"`
+	BudgetExhausted     bool     `json:"budgetExhausted,omitempty"`
+}
+
+type PasskeyMeta struct {
+	ID           int64  `json:"id"`
+	CredentialID string `json:"credentialId"`
+	Name         string `json:"name"`
+	CreatedAt    int64  `json:"createdAt"`
+	LastUsedAt   int64  `json:"lastUsedAt"`
 }
 
 type APIKeyRecord struct {

@@ -30,3 +30,32 @@ func DefaultLimit(region string) float64 {
 	}
 	return 200
 }
+
+// NormalizeSiteType unifies legacy "domestic" and "china" values to "china",
+// and treats all other values as "international".
+func NormalizeSiteType(site string) string {
+	switch strings.ToLower(strings.TrimSpace(site)) {
+	case "china", "domestic":
+		return "china"
+	default:
+		return "international"
+	}
+}
+
+// BillingScopeKey builds the shared BSS cache key for an AccessKey + site pair.
+func BillingScopeKey(accessKeyID, site string) string {
+	ak := strings.TrimSpace(accessKeyID)
+	if ak == "" {
+		return ""
+	}
+	return ak + "|" + NormalizeSiteType(site)
+}
+
+// AccountBillingIdentity returns the account-level deduplication key for billing/budget pools.
+func AccountBillingIdentity(owner, accessKeyID, site string) string {
+	normSite := NormalizeSiteType(site)
+	if o := strings.TrimSpace(owner); o != "" {
+		return "owner:" + o + "|" + normSite
+	}
+	return BillingScopeKey(accessKeyID, normSite)
+}

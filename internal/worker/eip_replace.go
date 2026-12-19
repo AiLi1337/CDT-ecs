@@ -294,6 +294,12 @@ func (w *Worker) StartEIPReplacement(ctx context.Context, accountID int64, keepO
 	if err != nil || a == nil {
 		return nil, fmt.Errorf("实例不存在")
 	}
+	if a.CloudPresence == "missing" || a.InstanceStatus == "Releasing" {
+		return nil, fmt.Errorf("实例不存在或正在释放中，无法更换公网 IP")
+	}
+	if a.SoftBreakerState != "" {
+		return nil, fmt.Errorf("实例当前处于软熔断保护中，请先恢复后再更换 IP")
+	}
 	prof, err := w.inspectAccountEIP(ctx, *a)
 	if err != nil {
 		return nil, fmt.Errorf("核对云端 EIP 失败: %w", err)
@@ -304,6 +310,12 @@ func (w *Worker) StartEIPReplacement(ctx context.Context, accountID int64, keepO
 	if strings.EqualFold(prof.ChargeType, "PrePaid") {
 		return nil, fmt.Errorf("包年包月 EIP 不支持一键更换")
 	}
+	if prof.HasReservationData {
+		return nil, fmt.Errorf("当前 EIP 存在未生效变配或续费订单，暂不支持更换")
+	}
+	if prof.InstanceID != "" && prof.InstanceID != a.InstanceID {
+		return nil, fmt.Errorf("云端 EIP 当前绑定实例 (%s) 与本地记录 (%s) 不一致，请先同步实例", prof.InstanceID, a.InstanceID)
+	}
 	if err := verifyEIPPreviewToken(w.Store.EncryptionKey(), confirmToken, a.ID, *prof, time.Now()); err != nil {
 		return nil, err
 	}
@@ -311,7 +323,9 @@ func (w *Worker) StartEIPReplacement(ctx context.Context, accountID int64, keepO
 		return nil, fmt.Errorf("原 EIP 开启了删除保护，请选择「先保留旧 IP」或先在阿里云控制台关闭删除保护")
 	}
 
-	dnsSnapshot := map[string]string{}
+	dnsSnapshot := map[string]string{
+		"_old_eip_managed": strconv.FormatBool(a.EIPManaged),
+	}
 	if recs, rErr := w.Store.ListDNSRecordsForTarget("account", a.ID); rErr == nil {
 		for _, r := range recs {
 			dnsSnapshot[strconv.FormatInt(r.ID, 10)] = firstNonEmpty(r.LastIP, prof.IPAddress)
@@ -353,6 +367,57 @@ func (w *Worker) StartEIPReplacement(ctx context.Context, accountID int64, keepO
 	return task, nil
 }
 
+func (w *Worker) RetryEIPReplacement(ctx context.Context, accountID int64, runImmediate bool) (*app.EIPReplacement, error) {
+	if w.DryRun() {
+		return nil, fmt.Errorf("当前处于全局模拟演练模式 (Dry-Run)，已拦截重试操作")
+	}
+	task, snap, err := w.Store.GetLatestEIPReplacement(accountID)
+	if err != nil || task == nil {
+		return nil, fmt.Errorf("未找到可重试的换 IP 记录")
+	}
+	if task.State != "failed" {
+		return nil, fmt.Errorf("仅失败状态的任务支持手动重试（当前状态：%s）", task.State)
+	}
+	resumeStage := ""
+	for i := len(task.Steps) - 1; i >= 0; i-- {
+		st := task.Steps[i].Stage
+		if store.IsActiveEIPState(st) {
+			resumeStage = st
+			break
+		}
+	}
+	if resumeStage == "" {
+		if task.NewAllocationID == "" {
+			resumeStage = "allocating"
+		} else {
+			resumeStage = "switching"
+		}
+	}
+	task.State = resumeStage
+	task.Attempts = 0
+	task.RetryAt = 0
+	task.LastError = ""
+	task.Steps = append(task.Steps, app.EIPStep{
+		Time:    time.Now().Unix(),
+		Stage:   resumeStage,
+		Status:  "info",
+		Message: fmt.Sprintf("手动从 %s 阶段重新发起重试", resumeStage),
+	})
+	if err := w.Store.SaveEIPReplacement(*task, snap); err != nil {
+		return nil, err
+	}
+	if runImmediate {
+		w.driveEIPReplacement(ctx, task.ID)
+		updated, _, _ := w.Store.GetEIPReplacementByID(task.ID)
+		if updated != nil {
+			return updated, nil
+		}
+	} else {
+		w.wakeEIPRunner()
+	}
+	return task, nil
+}
+
 func (w *Worker) RollbackEIPReplacement(ctx context.Context, accountID int64, runImmediate bool) (*app.EIPReplacement, error) {
 	if w.DryRun() {
 		return nil, fmt.Errorf("当前处于全局模拟演练模式 (Dry-Run)，已拦截回退操作")
@@ -361,8 +426,8 @@ func (w *Worker) RollbackEIPReplacement(ctx context.Context, accountID int64, ru
 	if err != nil || task == nil {
 		return nil, fmt.Errorf("未找到可回退的换 IP 记录")
 	}
-	if task.State != "old_kept" {
-		return nil, fmt.Errorf("仅处于「旧 IP 已保留」状态的任务可回退（当前状态：%s）", task.State)
+	if task.State != "old_kept" && !(task.State == "failed" && task.OldAllocationID != "") {
+		return nil, fmt.Errorf("仅处于「旧 IP 已保留」或失败且保留旧 EIP 信息的任务可回退（当前状态：%s）", task.State)
 	}
 	task.State = "rolling_back"
 	task.Attempts = 0
@@ -398,7 +463,33 @@ func (w *Worker) ReleaseRetainedOldEIP(ctx context.Context, accountID int64, run
 		return nil, fmt.Errorf("未找到待释放旧 IP 的记录")
 	}
 	if task.State != "old_kept" {
-		return nil, fmt.Errorf("当前状态 (%s) 无待释放的保留旧 IP", task.State)
+		if task.State != "failed" || task.OldAllocationID == "" || task.NewAllocationID == "" {
+			return nil, fmt.Errorf("当前状态 (%s) 无待释放的保留旧 IP", task.State)
+		}
+		// Never release the old EIP from a failed state unless the instance has
+		// actually switched to NewAllocationID (prevents detaching a live old EIP
+		// or leaving the instance orphaned without any public IP).
+		a, aErr := w.Store.Account(accountID, false)
+		if aErr != nil || a == nil || a.EIPAllocationID != task.NewAllocationID {
+			return nil, fmt.Errorf("实例尚未成功切换至新 EIP，为避免断网禁止释放旧 IP，请先选择「重试」或「回退至旧 IP」")
+		}
+		failedStage := ""
+		for i := len(task.Steps) - 1; i >= 0; i-- {
+			if store.IsActiveEIPState(task.Steps[i].Stage) {
+				failedStage = task.Steps[i].Stage
+				break
+			}
+		}
+		if failedStage != "sync_dns" && failedStage != "cleanup_old" && failedStage != "releasing_old" {
+			return nil, fmt.Errorf("任务在切换完成前中止（阶段：%s），禁止直接释放旧 IP，请先选择「重试」或「回退至旧 IP」", failedStage)
+		}
+		if cli := w.clientForAccount(*a); cli != nil {
+			if netCli, ok := cli.(cloud.InstancePublicNetworkClient); ok {
+				if nets, nErr := netCli.DescribeInstancePublicNetworks(ctx, a.RegionID, []string{a.InstanceID}); nErr != nil || nets[a.InstanceID].AllocationID != task.NewAllocationID {
+					return nil, fmt.Errorf("云端核对显示新 EIP 尚未稳定绑定至实例，禁止释放旧 IP")
+				}
+			}
+		}
 	}
 	task.State = "releasing_old"
 	task.Attempts = 0
@@ -556,8 +647,8 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 					Bandwidth:          firstNonEmpty(task.Profile.AllocBandwidth, task.Profile.Bandwidth, "5"),
 					ISP:                task.Profile.ISP,
 					Netmode:            task.Profile.Netmode,
-					InternetChargeType: "PayByTraffic",
-					InstanceChargeType: "PostPaid",
+					InternetChargeType: firstNonEmpty(task.Profile.InternetChargeType, "PayByTraffic"),
+					InstanceChargeType: firstNonEmpty(task.Profile.ChargeType, "PostPaid"),
 					ResourceGroupID:    task.Profile.ResourceGroupID,
 					Name:               task.Profile.Name,
 					ClientToken:        task.ClientToken,
@@ -601,7 +692,7 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 		// 2. Associate new EIP to ECS instance.
 		if aErr := client.AssociateEIP(ctx, task.RegionID, task.NewAllocationID, task.InstanceID); aErr != nil {
 			lower := strings.ToLower(aErr.Error())
-			if !strings.Contains(lower, "alreadyassociated") && !strings.Contains(lower, "inuse") {
+			if !strings.Contains(lower, "alreadyassociated") && !strings.Contains(lower, "inuse") && !strings.Contains(lower, "incorrecteipstatus") {
 				return fmt.Errorf("绑定新 EIP 到实例失败: %w", aErr)
 			}
 		}
@@ -638,11 +729,20 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 
 	case "sync_dns":
 		updatedAcc, _ := w.Store.Account(task.AccountID, false)
+		var dnsErrs []string
 		if updatedAcc != nil {
-			_ = w.syncDDNSAccountForce(ctx, *updatedAcc)
-			_ = w.SyncBoundDNSForAccount(ctx, *updatedAcc, true, true)
+			if dErr := w.syncDDNSAccountForce(ctx, *updatedAcc); dErr != nil {
+				dnsErrs = append(dnsErrs, "自动 DDNS: "+dErr.Error())
+			}
+			if bErr := w.SyncBoundDNSForAccount(ctx, *updatedAcc, true, true); bErr != nil {
+				dnsErrs = append(dnsErrs, "绑定域名: "+bErr.Error())
+			}
 		}
-		addStep("sync_dns", "ok", fmt.Sprintf("已完成关联域名解析校验与同步 -> %s", task.NewIP))
+		if len(dnsErrs) > 0 {
+			addStep("sync_dns", "warn", fmt.Sprintf("新 IP %s 已生效，但部分域名解析同步异常（可稍后在 DNS 面板手动同步）：%s", task.NewIP, strings.Join(dnsErrs, "；")))
+		} else {
+			addStep("sync_dns", "ok", fmt.Sprintf("已完成关联域名解析校验与同步 -> %s", task.NewIP))
+		}
 		if task.KeepOld {
 			task.State = "old_kept"
 			addStep("old_kept", "ok", fmt.Sprintf("新 IP %s 已生效；旧 IP %s (%s) 已按要求保留，可随时回退或释放", task.NewIP, task.OldIP, task.OldAllocationID))
@@ -706,7 +806,7 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 		// 2. Re-attach old EIP.
 		if aErr := client.AssociateEIP(ctx, task.RegionID, task.OldAllocationID, task.InstanceID); aErr != nil {
 			lower := strings.ToLower(aErr.Error())
-			if !strings.Contains(lower, "alreadyassociated") && !strings.Contains(lower, "inuse") {
+			if !strings.Contains(lower, "alreadyassociated") && !strings.Contains(lower, "inuse") && !strings.Contains(lower, "incorrecteipstatus") {
 				return fmt.Errorf("重新绑定旧 EIP 失败: %w", aErr)
 			}
 		}
@@ -723,21 +823,32 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 				task.OldLeftPackage = false
 			}
 		}
-		// 3. Restore local account network fields.
-		if err := w.Store.UpdateNetwork(a.ID, map[string]any{
+		// 3. Restore local account network fields (including original eip_managed ownership).
+		networkUpdate := map[string]any{
 			"public_ip":         task.OldIP,
 			"public_ip_mode":    "eip",
 			"eip_allocation_id": task.OldAllocationID,
 			"eip_address":       task.OldIP,
-		}); err != nil {
+		}
+		if rawManaged, ok := snap["_old_eip_managed"]; ok {
+			networkUpdate["eip_managed"] = rawManaged == "true"
+		}
+		if err := w.Store.UpdateNetwork(a.ID, networkUpdate); err != nil {
 			return fmt.Errorf("恢复本地网络状态失败: %w", err)
 		}
 		// 4. Sync DNS back to old IP.
+		var rbDNSErrs []string
 		if updatedAcc, _ := w.Store.Account(task.AccountID, false); updatedAcc != nil {
-			_ = w.syncDDNSAccountForce(ctx, *updatedAcc)
-			_ = w.SyncBoundDNSForAccount(ctx, *updatedAcc, true, true)
+			if dErr := w.syncDDNSAccountForce(ctx, *updatedAcc); dErr != nil {
+				rbDNSErrs = append(rbDNSErrs, "自动 DDNS: "+dErr.Error())
+			}
+			if bErr := w.SyncBoundDNSForAccount(ctx, *updatedAcc, true, true); bErr != nil {
+				rbDNSErrs = append(rbDNSErrs, "绑定域名: "+bErr.Error())
+			}
 		}
-		_ = snap
+		if len(rbDNSErrs) > 0 {
+			addStep("rolling_back", "warn", fmt.Sprintf("旧 IP %s 已恢复绑定，但部分域名解析回写异常：%s", task.OldIP, strings.Join(rbDNSErrs, "；")))
+		}
 		// 5. Remove new EIP from CBWP (if joined) and release new EIP.
 		if task.NewAllocationID != "" {
 			if task.BandwidthPackageID != "" && task.NewJoinedPackage {

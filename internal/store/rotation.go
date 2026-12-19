@@ -133,6 +133,110 @@ func (s *Store) SaveRotationGroup(g app.RotationGroup) (*app.RotationGroup, erro
 	if p.EvalIntervalHours != 0 && p.EvalIntervalHours != 1 && p.EvalIntervalHours != 3 && p.EvalIntervalHours != 6 && p.EvalIntervalHours != 12 && p.EvalIntervalHours != 24 {
 		return nil, fmt.Errorf("均衡评估间隔仅支持 1 / 3 / 6 / 12 / 24 小时")
 	}
+	if g.Mode == "budget" {
+		if !(p.BudgetLimit > 0 && p.BudgetLimit <= 1000000) {
+			return nil, fmt.Errorf("月费预算接力模式下，单号月预算切换红线需大于 0")
+		}
+		switch strings.ToLower(strings.TrimSpace(p.BudgetStrategy)) {
+		case "", "relay":
+			p.BudgetStrategy = "relay"
+		case "equalize":
+			p.BudgetStrategy = "equalize"
+			if p.BudgetDiff <= 0 {
+				p.BudgetDiff = 0.05
+			}
+		default:
+			return nil, fmt.Errorf("无效的预算调度策略: %s", p.BudgetStrategy)
+		}
+		switch strings.ToUpper(strings.TrimSpace(p.BudgetCurrency)) {
+		case "", "USD", "CNY":
+			p.BudgetCurrency = strings.ToUpper(strings.TrimSpace(p.BudgetCurrency))
+		default:
+			return nil, fmt.Errorf("预算币种仅支持自动、USD 或 CNY")
+		}
+		switch strings.ToLower(strings.TrimSpace(p.BudgetBasis)) {
+		case "", "pretax":
+			p.BudgetBasis = "pretax"
+		case "outstanding":
+			p.BudgetBasis = "outstanding"
+		default:
+			return nil, fmt.Errorf("无效的账单统计口径")
+		}
+		switch strings.ToLower(strings.TrimSpace(p.BudgetExhaustedAction)) {
+		case "", "stop_all":
+			p.BudgetExhaustedAction = "stop_all"
+		case "keep_lowest":
+			p.BudgetExhaustedAction = "keep_lowest"
+		default:
+			return nil, fmt.Errorf("无效的全员达额策略")
+		}
+		if p.BudgetRefreshMinutes < 0 || p.BudgetRefreshMinutes > 360 {
+			return nil, fmt.Errorf("账单刷新间隔应在 5–360 分钟之间")
+		}
+		if p.BudgetRefreshMinutes == 0 {
+			p.BudgetRefreshMinutes = 15
+		} else if p.BudgetRefreshMinutes < 5 {
+			p.BudgetRefreshMinutes = 5
+		}
+		if p.BudgetIncludeUnposted == nil {
+			inc := true
+			p.BudgetIncludeUnposted = &inc
+		}
+	}
+	if p.HealthCheck != nil && p.HealthCheck.Enabled {
+		hc := p.HealthCheck
+		switch strings.ToLower(strings.TrimSpace(hc.Protocol)) {
+		case "", "tcp":
+			hc.Protocol = "tcp"
+		case "http", "https":
+			hc.Protocol = strings.ToLower(strings.TrimSpace(hc.Protocol))
+		default:
+			return nil, fmt.Errorf("探活协议仅支持 tcp / http / https")
+		}
+		if hc.Port < 1 || hc.Port > 65535 {
+			return nil, fmt.Errorf("周期性探活端口必须在 1–65535 之间")
+		}
+		if hc.Protocol != "tcp" {
+			hc.Path = strings.TrimSpace(hc.Path)
+			if hc.Path == "" {
+				hc.Path = "/"
+			} else if !strings.HasPrefix(hc.Path, "/") {
+				hc.Path = "/" + hc.Path
+			}
+			if len(hc.Path) > 256 || strings.ContainsAny(hc.Path, " \t\r\n") {
+				return nil, fmt.Errorf("探活路径格式无效或过长")
+			}
+			for _, r := range hc.Path {
+				if r < 0x20 || r == 0x7f {
+					return nil, fmt.Errorf("探活路径不能包含控制字符")
+				}
+			}
+		}
+		if hc.IntervalSec <= 0 {
+			hc.IntervalSec = 60
+		} else if hc.IntervalSec < 30 || hc.IntervalSec > 3600 {
+			return nil, fmt.Errorf("探活间隔应在 30–3600 秒之间")
+		}
+		if hc.TimeoutSec <= 0 {
+			hc.TimeoutSec = 5
+		} else if hc.TimeoutSec < 2 || hc.TimeoutSec > 30 {
+			return nil, fmt.Errorf("探活超时应在 2–30 秒之间")
+		}
+		if hc.FailThreshold <= 0 {
+			hc.FailThreshold = 3
+		} else if hc.FailThreshold < 1 || hc.FailThreshold > 10 {
+			return nil, fmt.Errorf("探活连续失败阈值应在 1–10 次之间")
+		}
+		switch strings.ToLower(strings.TrimSpace(hc.Action)) {
+		case "", "alert_only":
+			hc.Action = "alert_only"
+		case "failover":
+			hc.Action = "failover"
+		default:
+			return nil, fmt.Errorf("探活失败动作仅支持仅告警或自动故障转移")
+		}
+	}
+	g.Plan = p
 
 	for i := range g.Members {
 		if g.Members[i].Enabled != nil {
@@ -144,14 +248,23 @@ func (s *Store) SaveRotationGroup(g app.RotationGroup) (*app.RotationGroup, erro
 		switch strings.ToLower(strings.TrimSpace(g.Members[i].OffAction)) {
 		case "stop":
 			g.Members[i].OffAction = "stop"
-		default:
+		case "keep":
 			g.Members[i].OffAction = "keep"
+		default:
+			if g.Mode == "budget" {
+				g.Members[i].OffAction = "stop"
+			} else {
+				g.Members[i].OffAction = "keep"
+			}
 		}
 	}
 
 	ids := map[int64]bool{}
 	activeIds := map[int64]bool{}
 	for _, m := range g.Members {
+		if m.AccountID <= 0 {
+			continue
+		}
 		ids[m.AccountID] = true
 		if !m.Disabled {
 			activeIds[m.AccountID] = true
@@ -162,7 +275,7 @@ func (s *Store) SaveRotationGroup(g app.RotationGroup) (*app.RotationGroup, erro
 			return nil, fmt.Errorf("排班含已移除的成员")
 		}
 	}
-	if len(g.Members) == 0 {
+	if len(ids) == 0 {
 		return nil, fmt.Errorf("请选择编排成员")
 	}
 
@@ -171,7 +284,7 @@ func (s *Store) SaveRotationGroup(g app.RotationGroup) (*app.RotationGroup, erro
 		return nil, fmt.Errorf("编排组名称不能为空")
 	}
 	switch g.Mode {
-	case "shift", "balance", "failover", "runtime":
+	case "shift", "balance", "failover", "runtime", "budget":
 	default:
 		g.Mode = "shift"
 	}
@@ -240,10 +353,11 @@ func (s *Store) SaveRotationGroup(g app.RotationGroup) (*app.RotationGroup, erro
 	defer tx.Rollback()
 
 	if g.ID > 0 {
-		if _, err = tx.Exec("DELETE FROM settings WHERE key IN (?,?)", fmt.Sprint("cut_", g.ID), fmt.Sprint("plan_", g.ID)); err != nil {
+		if _, err = tx.Exec("DELETE FROM settings WHERE key IN (?,?,?,?,?)",
+			fmt.Sprint("cut_", g.ID), fmt.Sprint("plan_", g.ID), fmt.Sprint("budget_exhausted_", g.ID), fmt.Sprint("budget_eval_", g.ID), fmt.Sprint("rot_health_fail_", g.ID)); err != nil {
 			return nil, err
 		}
-		_, err = tx.Exec(`UPDATE rotation_groups SET name=?,mode=?,enabled=?,shift_hours=?,balance_diff_gb=?,domain_record=?,dns_mode=?,dns_proxied=?,updated_at=? WHERE id=?`,
+		_, err = tx.Exec(`UPDATE rotation_groups SET name=?,mode=?,enabled=?,shift_hours=?,balance_diff_gb=?,domain_record=?,dns_mode=?,dns_proxied=?,phase=CASE WHEN phase='budget_exhausted' THEN 'normal' ELSE phase END,updated_at=? WHERE id=?`,
 			g.Name, g.Mode, boolInt(g.Enabled), g.ShiftHours, g.BalanceDiffGB, strings.TrimSpace(g.DomainRecord), g.DNSMode, boolInt(g.DNSProxied), now, g.ID)
 		if err != nil {
 			return nil, err
@@ -394,6 +508,9 @@ func (s *Store) ListRotationGroups() ([]app.RotationGroup, error) {
 				m.InstanceName = a.InstanceName
 				m.Remark = a.Remark
 				m.RegionID = a.RegionID
+				m.SiteType = app.NormalizeSiteType(a.SiteType)
+				m.SpotStrategy = a.SpotStrategy
+				m.PreferredStopMode = a.PreferredStopMode
 				m.PublicIP = a.PublicIP
 				m.Status = a.InstanceStatus
 				m.TrafficUsed = a.TrafficUsed
@@ -427,8 +544,8 @@ func (s *Store) DeleteRotationGroup(id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?,?,?,?,?)`,
-		fmt.Sprint("cut_", id), fmt.Sprint("plan_", id), fmt.Sprint("rot_stall_", id), fmt.Sprint("rot_await_", id), fmt.Sprint("bal_eval_", id)); err != nil {
+	if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?,?,?,?,?,?,?,?,?)`,
+		fmt.Sprint("cut_", id), fmt.Sprint("plan_", id), fmt.Sprint("rot_stall_", id), fmt.Sprint("rot_await_", id), fmt.Sprint("bal_eval_", id), fmt.Sprint("budget_exhausted_", id), fmt.Sprint("rot_health_", id), fmt.Sprint("rot_health_fail_", id), fmt.Sprint("budget_eval_", id)); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE dns_records SET target_kind='',target_id=0,last_status='unbound' WHERE target_kind='group' AND target_id=?`, id); err != nil {

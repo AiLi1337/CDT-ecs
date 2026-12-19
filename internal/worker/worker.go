@@ -310,6 +310,15 @@ func (w *Worker) processMonitorAccount(ctx context.Context, account app.Account,
 	sampleCtx, cancelSample := context.WithTimeout(ctx, 18*time.Second)
 	sample, trafficErr := w.SampleTraffic(sampleCtx, client, account, now)
 	cancelSample()
+	stoppedNoData := false
+	if trafficErr != nil && cloud.IsMetricNoDataError(trafficErr) && account.InstanceStatus == "Stopped" {
+		if ledger, lErr := w.Store.InstanceTrafficUsage(account.ID, account.InstanceID, app.BillingNow(now).Format("2006-01")); lErr == nil {
+			gb := ledger.TrafficBytes / (1 << 30)
+			sample = TrafficReading{GB: gb, RawGB: gb}
+			trafficErr = nil
+			stoppedNoData = true
+		}
+	}
 	traffic := sample.GB
 	if trafficErr != nil {
 		if p, _ := w.Store.GetProbeByAccount(account.ID); p != nil && p.Online && p.Enabled && p.BillingMonth == app.BillingNow(now).Format("2006-01") {
@@ -321,7 +330,9 @@ func (w *Worker) processMonitorAccount(ctx context.Context, account app.Account,
 		}
 		return
 	}
-	w.recordReading(ctx, account, sample, now)
+	if !stoppedNoData {
+		w.recordReading(ctx, account, sample, now)
+	}
 	account.TrafficUsed = traffic
 	account.TrafficBillingMonth = app.BillingNow(now).Format("2006-01")
 	if account.ProtectionSuspended {
@@ -329,8 +340,10 @@ func (w *Worker) processMonitorAccount(ctx context.Context, account app.Account,
 	}
 	account.TrafficAPIStatus, account.TrafficAPIMessage, account.ProtectionSuspended, account.ProtectionSuspendReason = "ok", "", false, ""
 	_ = w.Store.AddTrafficHistory(account.ID, traffic, now)
-	if limit := w.Store.PoolLimit(account); limit <= 0 || traffic < limit*threshold/100 {
-		_ = w.Store.CalibrateProbe(account.ID, account.TrafficBillingMonth, sample.RawGB*(1<<30))
+	if !stoppedNoData {
+		if limit := w.Store.PoolLimit(account); limit <= 0 || traffic < limit*threshold/100 {
+			_ = w.Store.CalibrateProbe(account.ID, account.TrafficBillingMonth, sample.RawGB*(1<<30))
+		}
 	}
 	w.applyTrafficProtection(ctx, client, &account, now, threshold, thresholdAction, shutdownMode, traffic, true, keepAlive, monthlyAutoStart)
 	if err := w.Store.SaveObservation(account); err != nil {
@@ -725,7 +738,7 @@ func (w *Worker) applyTrafficProtection(ctx context.Context, client cloud.Client
 		w.dispatchEvent(ctx, trafficEvent(*account, protectionTraffic, usagePercent, threshold, protectionAction))
 		account.ProtectionNotifiedAt = now.Unix()
 	}
-	if !w.deferSharedSchedule && cmsAvailable && !requiresProtection && !account.ScheduleBlockedByTraffic {
+	if !w.deferSharedSchedule && (cmsAvailable || protectionSource == "CDT" || protectionSource == "探针") && !requiresProtection && !account.ScheduleBlockedByTraffic {
 		if w.Store != nil && w.Store.AccountHasCriticalEIPSwitch(account.ID) {
 			return true
 		}
@@ -787,13 +800,14 @@ func (w *Worker) runSchedule(ctx context.Context, client cloud.Client, account *
 		return
 	}
 
-	if !weekdayAllowed(account.ScheduleWeekdays, now.Weekday()) {
+	bjNow := app.BillingNow(now)
+	if !weekdayAllowed(account.ScheduleWeekdays, bjNow.Weekday()) {
 		return
 	}
 
-	today := now.Format("2006-01-02")
+	today := bjNow.Format("2006-01-02")
 	stopHandled := false
-	if account.ScheduleStopEnabled && scheduleDue(now, account.StopTime, account.ScheduleLastStopDate) {
+	if account.ScheduleStopEnabled && scheduleDue(bjNow, account.StopTime, account.ScheduleLastStopDate) {
 		if account.InstanceStatus == "Running" {
 			if _, err := w.stopInstancePreferred(ctx, client, account, shutdownMode, false); err == nil {
 				account.InstanceStatus = "Stopping"
@@ -813,11 +827,11 @@ func (w *Worker) runSchedule(ctx context.Context, client cloud.Client, account *
 	}
 	// If today's stop just ran, mark an earlier missed start for today handled
 	// so it won't unexpectedly fire later.
-	if stopHandled && account.ScheduleStartEnabled && account.StartTime != "" && account.ScheduleLastStartDate != today && dailyTimePassed(now, account.StartTime) {
+	if stopHandled && account.ScheduleStartEnabled && account.StartTime != "" && account.ScheduleLastStartDate != today && dailyTimePassed(bjNow, account.StartTime) {
 		account.ScheduleLastStartDate = today
 		_ = w.Store.UpdateScheduleExecutionState(account.ID, "start", today)
 	}
-	if account.ScheduleStartEnabled && scheduleDue(now, account.StartTime, account.ScheduleLastStartDate) {
+	if account.ScheduleStartEnabled && scheduleDue(bjNow, account.StartTime, account.ScheduleLastStartDate) {
 		if account.InstanceStatus == "Stopped" {
 			if err := w.start(ctx, client, *account); err == nil {
 				account.InstanceStatus = "Starting"
@@ -877,6 +891,7 @@ func (w *Worker) runCronSchedule(ctx context.Context, client cloud.Client, accou
 }
 
 func dailyTimePassed(now time.Time, configured string) bool {
+	now = app.BillingNow(now)
 	t, err := time.ParseInLocation("15:04", configured, now.Location())
 	if err != nil {
 		return false
@@ -888,6 +903,7 @@ func dailyTimePassed(now time.Time, configured string) bool {
 // time, avoiding missed runs on brief restarts while preventing daytime config
 // changes or overnight restarts from falsely triggering hours-old stops.
 func scheduleDue(now time.Time, configured, lastDate string) bool {
+	now = app.BillingNow(now)
 	if configured == "" || lastDate == now.Format("2006-01-02") {
 		return false
 	}
@@ -1016,6 +1032,10 @@ func (w *Worker) deleteInstance(ctx context.Context, job *store.Job) error {
 	if err != nil {
 		return err
 	}
+	var payload struct {
+		ForceStop bool `json:"forceStop"`
+	}
+	_ = json.Unmarshal([]byte(job.Payload), &payload)
 	account, err := w.Store.Account(id, true)
 	if err != nil {
 		return err
@@ -1049,10 +1069,14 @@ func (w *Worker) deleteInstance(ctx context.Context, job *store.Job) error {
 	}
 	if !notFound && status != "Stopped" && status != "Released" {
 		if status != "Stopping" {
-			if err := client.StopInstance(ctx, account.RegionID, account.InstanceID, w.Store.GetSetting("shutdown_mode", "KeepCharging")); err != nil {
+			shutdownMode := w.Store.GetSetting("shutdown_mode", "KeepCharging")
+			if _, err := w.stopInstancePreferred(ctx, client, account, shutdownMode, payload.ForceStop); err != nil {
 				return err
 			}
-			_ = w.Store.SetInstanceStatus(id, "Stopping")
+			// Preserve Releasing lock so keepalive/rotation/schedule cannot restart the instance mid-release.
+			if account.InstanceStatus != "Releasing" {
+				_ = w.Store.SetInstanceStatus(id, "Releasing")
+			}
 		}
 		return fmt.Errorf("实例当前状态为 %s，等待停机后继续释放", status)
 	}
@@ -1244,8 +1268,12 @@ func (w *Worker) createECS(ctx context.Context, job *store.Job) (err error) {
 			publicIP = current.PublicIP
 		}
 	}
+	regionID := task.RegionID
+	if regionID == "" {
+		regionID = group.RegionID
+	}
 	a := app.Account{
-		AccessKeyID: group.AccessKeyID, AccessKeySecret: group.AccessKeySecret, RegionID: group.RegionID,
+		AccessKeyID: group.AccessKeyID, AccessKeySecret: group.AccessKeySecret, RegionID: regionID,
 		InstanceID: createdInstance, MaxTraffic: group.MaxTraffic,
 		ScheduleEnabled: group.ScheduleEnabled, ScheduleMode: group.ScheduleMode,
 		ScheduleStartEnabled: group.ScheduleStartEnabled, ScheduleStopEnabled: group.ScheduleStopEnabled,

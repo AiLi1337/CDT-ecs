@@ -598,6 +598,10 @@ func (f *fakeRefreshClient) GetOutboundTrafficDelta(context.Context, string, str
 	return f.deltaBytes, f.deltaLastMS, f.deltaPoints, "InternetOutRate", f.deltaErr
 }
 
+func (f *fakeRefreshClient) GetTraffic(context.Context, string) (float64, error) {
+	return 0, cloud.ErrMetricNoData
+}
+
 func TestRefreshAccountUsesMonthlyCMSValueBeforeDelta(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {

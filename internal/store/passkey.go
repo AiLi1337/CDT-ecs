@@ -3,8 +3,11 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 type PasskeyCredentialRecord struct {
@@ -43,12 +46,98 @@ func (s *Store) PasskeyCredentials() ([]PasskeyCredentialRecord, error) {
 }
 
 func (s *Store) SavePasskeyCredential(credentialID, data string) error {
+	return s.SavePasskeyCredentialWithName(credentialID, data, "")
+}
+
+func (s *Store) SavePasskeyCredentialWithName(credentialID, data, name string) error {
 	sealed, err := s.Seal(data)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`INSERT INTO passkey_credentials(credential_id,credential_data,created_at,last_used_at) VALUES(?,?,?,0)`, credentialID, sealed, time.Now().Unix())
+	cleanName := strings.TrimSpace(name)
+	if len([]rune(cleanName)) > 48 {
+		cleanName = string([]rune(cleanName)[:48])
+	}
+	_, err = s.DB.Exec(`INSERT INTO passkey_credentials(credential_id,credential_data,name,created_at,last_used_at) VALUES(?,?,?,?,0)`, credentialID, sealed, cleanName, time.Now().Unix())
 	return err
+}
+
+func (s *Store) ListPasskeyMeta() ([]app.PasskeyMeta, error) {
+	rows, err := s.DB.Query(`SELECT id,credential_id,COALESCE(name,''),created_at,last_used_at FROM passkey_credentials ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := make([]app.PasskeyMeta, 0)
+	for rows.Next() {
+		var m app.PasskeyMeta
+		if err := rows.Scan(&m.ID, &m.CredentialID, &m.Name, &m.CreatedAt, &m.LastUsedAt); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(m.Name) == "" {
+			m.Name = fmt.Sprintf("通行密钥 #%d", m.ID)
+		}
+		list = append(list, m)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) RenamePasskey(id int64, name string) error {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return fmt.Errorf("设备名称不能为空")
+	}
+	if len([]rune(clean)) > 48 {
+		clean = string([]rune(clean)[:48])
+	}
+	res, err := s.DB.Exec(`UPDATE passkey_credentials SET name=? WHERE id=?`, clean, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+var ErrLastPasskeyLocked = errors.New("last passkey cannot be deleted while password login is disabled")
+
+func (s *Store) DeletePasskey(id int64) error {
+	res, err := s.DB.Exec(`DELETE FROM passkey_credentials WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeletePasskeyGuarded atomically verifies the passkey count inside a transaction so
+// concurrent deletions cannot remove the final passkey while password login is disabled.
+func (s *Store) DeletePasskeyGuarded(id int64, passwordLoginEnabled bool) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !passwordLoginEnabled {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM passkey_credentials`).Scan(&count); err != nil {
+			return err
+		}
+		if count <= 1 {
+			return ErrLastPasskeyLocked
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM passkey_credentials WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdatePasskeyCredential(credentialID, data string) error {

@@ -60,8 +60,12 @@ func CloudflareDeleteRecord(ctx context.Context, token, zoneID, zoneName, name s
 // CloudflareSyncMultiA synchronizes one hostname to match an exact set of IPv4
 // addresses, supporting multi-instance DNS round-robin and failover eviction.
 func CloudflareSyncMultiA(ctx context.Context, token, zoneID, zoneName, name string, addresses []string, proxied bool) error {
+	return CloudflareSyncMultiAWithTTL(ctx, token, zoneID, zoneName, name, addresses, proxied, 0)
+}
+
+func CloudflareSyncMultiAWithTTL(ctx context.Context, token, zoneID, zoneName, name string, addresses []string, proxied bool, ttl int) error {
 	client := NewCloudflareClient(token, zoneID, zoneName)
-	return client.SyncMultiA(ctx, name, addresses, proxied)
+	return client.SyncMultiAWithTTL(ctx, name, addresses, proxied, ttl)
 }
 
 func (c *CloudflareClient) Update(ctx context.Context, name, address string, proxied bool) error {
@@ -100,11 +104,22 @@ func (c *CloudflareClient) Update(ctx context.Context, name, address string, pro
 }
 
 func (c *CloudflareClient) SyncMultiA(ctx context.Context, name string, addresses []string, proxied bool) error {
+	return c.SyncMultiAWithTTL(ctx, name, addresses, proxied, 0)
+}
+
+func (c *CloudflareClient) SyncMultiAWithTTL(ctx context.Context, name string, addresses []string, proxied bool, ttl int) error {
 	if c.Token == "" {
 		return fmt.Errorf("Cloudflare token 不能为空")
 	}
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("Cloudflare 记录名不能为空")
+	}
+	effectiveTTL := 1
+	if !proxied && ttl >= 60 {
+		effectiveTTL = ttl
+		if effectiveTTL > 86400 {
+			effectiveTTL = 86400
+		}
 	}
 	desired := make(map[string]bool)
 	ordered := make([]string, 0, len(addresses))
@@ -135,12 +150,13 @@ func (c *CloudflareClient) SyncMultiA(ctx context.Context, name string, addresse
 				stale = append(stale, rec.ID)
 			} else {
 				present[rec.Content] = rec
-				if rec.Proxied != proxied {
+				ttlMismatch := !proxied && ttl > 0 && rec.TTL != effectiveTTL
+				if rec.Proxied != proxied || ttlMismatch {
 					payload := map[string]any{
 						"type":    "A",
 						"name":    strings.ToLower(strings.TrimSuffix(name, ".")),
 						"content": rec.Content,
-						"ttl":     1,
+						"ttl":     effectiveTTL,
 						"proxied": proxied,
 						"comment": "Managed by ECS 控制台",
 					}
@@ -165,7 +181,7 @@ func (c *CloudflareClient) SyncMultiA(ctx context.Context, name string, addresse
 			"type":    "A",
 			"name":    strings.ToLower(strings.TrimSuffix(name, ".")),
 			"content": addr,
-			"ttl":     1,
+			"ttl":     effectiveTTL,
 			"proxied": proxied,
 			"comment": "Managed by ECS 控制台",
 		}
@@ -217,6 +233,7 @@ type cloudflareRecord struct {
 	ID      string `json:"id"`
 	Content string `json:"content"`
 	Proxied bool   `json:"proxied"`
+	TTL     int    `json:"ttl"`
 }
 
 type apiResponse struct {

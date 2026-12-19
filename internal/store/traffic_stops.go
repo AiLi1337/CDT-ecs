@@ -93,6 +93,19 @@ func (s *Store) PendingTrafficStops(now time.Time) ([]int64, error) {
 	return ids, rows.Err()
 }
 
+func (s *Store) ClearTrafficStop(a app.Account) error {
+	_, err := s.DB.Exec(`DELETE FROM traffic_stops WHERE region=? AND instance=?`, a.RegionID, a.InstanceID)
+	return err
+}
+
+func (s *Store) ClearGroupTrafficStops(groupKey string) error {
+	if groupKey == "" {
+		return nil
+	}
+	_, err := s.DB.Exec(`DELETE FROM traffic_stops WHERE EXISTS (SELECT 1 FROM accounts a WHERE a.region_id=traffic_stops.region AND a.instance_id=traffic_stops.instance AND a.group_key=?)`, groupKey)
+	return err
+}
+
 const blockTrafficSQL = `UPDATE accounts SET schedule_blocked_by_traffic=1
  WHERE is_deleted=0 AND ((region_id=? AND instance_id=?) OR (group_key<>'' AND group_key=?))`
 

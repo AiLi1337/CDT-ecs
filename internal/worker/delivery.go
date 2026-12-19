@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/clawpai/CDT-ecs/internal/app"
 	"github.com/clawpai/CDT-ecs/internal/notify"
 	"github.com/clawpai/CDT-ecs/internal/store"
 	"strings"
@@ -54,6 +55,33 @@ func eventKind(title string) string {
 		return "ops"
 	}
 }
+func isCriticalAlert(title string) bool {
+	for _, kw := range []string{"熔断", "超限", "达额", "回收", "失败", "异常", "回滚", "断网", "欠费", "余额不足", "预警", "探活", "流量保护", "停机未确认", "访问受限", "未完成", "库存不足", "告警", "突增"} {
+		if strings.Contains(title, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *Worker) quietHoursDeferredUntil(title string, now time.Time) (int64, bool) {
+	if w.Store == nil || w.Store.GetSetting("quiet_hours_enabled", "0") != "1" {
+		return 0, false
+	}
+	if isCriticalAlert(title) {
+		return 0, false
+	}
+	start := strings.TrimSpace(w.Store.GetSetting("quiet_hours_start", "23:00"))
+	end := strings.TrimSpace(w.Store.GetSetting("quiet_hours_end", "08:00"))
+	if start == "" || end == "" || start == end {
+		return 0, false
+	}
+	if !app.InClockWindow(now, start, end) {
+		return 0, false
+	}
+	return nextClockBoundaryUnix(now, end, true), true
+}
+
 func (w *Worker) Dispatch(ctx context.Context, e notify.Event) error {
 	cfg := notify.ConfigFromSettings(w.Store.Settings(), w.Store.OpenSecret)
 	dest := targets(cfg, w.Store.GetSetting("tg_extra", ""))
@@ -72,9 +100,16 @@ func (w *Worker) Dispatch(ctx context.Context, e notify.Event) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now().Unix()
+	nowTime := time.Now()
+	now := nowTime.Unix()
+	deliverAt := now
+	deferred := false
+	if until, ok := w.quietHoursDeferredUntil(e.Title, nowTime); ok && until > now {
+		deliverAt = until
+		deferred = true
+	}
 	// Repeated patrols are suppressed by policy. A new failure after recovery needs a new delivery.
-	key := store.Fingerprint(fmt.Sprint(now, "|", time.Now().UnixNano(), "|", string(raw)))
+	key := store.Fingerprint(fmt.Sprint(now, "|", nowTime.UnixNano(), "|", string(raw)))
 	route := w.Store.GetSetting("route_"+eventKind(e.Title), "mail,tg,web,bark")
 	tx, err := w.Store.DB.Begin()
 	if err != nil {
@@ -85,7 +120,7 @@ func (w *Worker) Dispatch(ctx context.Context, e notify.Event) error {
 		if !strings.Contains(","+route+",", ","+strings.Split(ch, ":")[0]+",") {
 			continue
 		}
-		if _, err = tx.Exec("INSERT OR IGNORE INTO deliveries(event_key,channel,payload,created,next_at) VALUES(?,?,?,?,?)", key, ch, encrypted, now, now); err != nil {
+		if _, err = tx.Exec("INSERT OR IGNORE INTO deliveries(event_key,channel,payload,created,next_at) VALUES(?,?,?,?,?)", key, ch, encrypted, now, deliverAt); err != nil {
 			return err
 		}
 	}
@@ -93,6 +128,9 @@ func (w *Worker) Dispatch(ctx context.Context, e notify.Event) error {
 		return err
 	}
 	// Delivery is durable before any network I/O. Only failed destinations are retried.
+	if deferred {
+		return nil
+	}
 	if !w.AsyncNotifications {
 		w.flush(ctx, key, dest)
 	} else {
@@ -165,6 +203,7 @@ func (w *Worker) Background(ctx context.Context) {
 	go w.watchHighSamples(ctx)
 	go w.watchEIPReplacements(ctx)
 	go w.watchAwaitingRotations(ctx)
+	go w.watchRotationHealth(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {

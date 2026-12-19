@@ -108,6 +108,16 @@ func (w *Worker) ddnsProviderReady() bool {
 	return strings.TrimSpace(cfg["ddns_id_"+provider]) != "" && strings.TrimSpace(sec) != ""
 }
 
+// ddnsCanSyncExplicit returns true when DNS provider credentials are configured
+// (without requiring the global per-instance auto-DDNS switch), or when a test
+// stub SyncDNSFunc is installed with ddns_enabled=1.
+func (w *Worker) ddnsCanSyncExplicit() bool {
+	if w.ddnsProviderReady() {
+		return true
+	}
+	return w.SyncDNSFunc != nil && w.ddnsEnabled()
+}
+
 func effectiveAccountIP(a app.Account) string {
 	if a.PublicIPMode == "eip" && strings.TrimSpace(a.EIPAddress) != "" {
 		return strings.TrimSpace(a.EIPAddress)
@@ -115,31 +125,96 @@ func effectiveAccountIP(a app.Account) string {
 	return strings.TrimSpace(a.PublicIP)
 }
 
+func groupDesiredDNSIPs(rg app.RotationGroup, accMap map[int64]app.Account) []string {
+	if rg.ActiveAccountID <= 0 {
+		return nil
+	}
+	activeAcc, ok := accMap[rg.ActiveAccountID]
+	if !ok {
+		return nil
+	}
+	ips := make([]string, 0, len(rg.Members))
+	seen := map[string]bool{}
+	addIP := func(ip string) {
+		ip = strings.TrimSpace(ip)
+		if ip != "" && !seen[ip] {
+			seen[ip] = true
+			ips = append(ips, ip)
+		}
+	}
+	addIP(effectiveAccountIP(activeAcc))
+	if rg.DNSMode == "round_robin" {
+		for _, m := range rg.Members {
+			if m.Disabled || m.AccountID == rg.ActiveAccountID {
+				continue
+			}
+			if peer, exists := accMap[m.AccountID]; exists && peer.InstanceStatus == "Running" {
+				addIP(effectiveAccountIP(peer))
+			}
+		}
+	}
+	return ips
+}
+
 // SyncBoundDNSForAccount synchronizes all explicit dns_records bound directly to account,
-// plus any enabled group records where account is currently the ActiveAccountID.
+// plus any enabled group records where account is ActiveAccountID or a running round_robin member.
 func (w *Worker) SyncBoundDNSForAccount(ctx context.Context, account app.Account, verify, allowDuringEIPSwitch bool) error {
-	if w.Store == nil || !w.ddnsProviderReady() {
+	if w.Store == nil || !w.ddnsCanSyncExplicit() || w.DryRun() {
 		return nil
 	}
 	if !allowDuringEIPSwitch && w.Store.AccountHasCriticalEIPSwitch(account.ID) {
 		return nil
 	}
-	records, err := w.Store.ListDNSRecords()
-	if err != nil || len(records) == 0 {
-		return err
-	}
 	groups, _ := w.Store.ListRotationGroups()
-	activeGroupIDs := map[int64]app.RotationGroup{}
+	accounts, _ := w.Store.LoadAccounts(false)
+	accMap := make(map[int64]app.Account, len(accounts)+1)
+	for _, item := range accounts {
+		accMap[item.ID] = item
+	}
+	accMap[account.ID] = account
+
+	matchedGroupIDs := map[int64]app.RotationGroup{}
+	var firstErr error
 	for _, g := range groups {
-		if g.Enabled && g.ActiveAccountID == account.ID {
-			activeGroupIDs[g.ID] = g
+		if !g.Enabled {
+			continue
+		}
+		if w.Store.GetSetting(cutKey(g.ID), "") != "" {
+			continue
+		}
+		belongs := g.ActiveAccountID == account.ID
+		if !belongs && g.DNSMode == "round_robin" {
+			for _, m := range g.Members {
+				if !m.Disabled && m.AccountID == account.ID {
+					belongs = true
+					break
+				}
+			}
+		}
+		if !belongs {
+			continue
+		}
+		matchedGroupIDs[g.ID] = g
+		if strings.TrimSpace(g.DomainRecord) != "" {
+			ips := groupDesiredDNSIPs(g, accMap)
+			if len(ips) > 0 {
+				if err := w.syncDNS(ctx, g.DomainRecord, ips, g.DNSProxied); err != nil && firstErr == nil {
+					firstErr = err
+				}
+			}
 		}
 	}
-	var firstErr error
+	records, err := w.Store.ListDNSRecords()
+	if err != nil {
+		if firstErr == nil {
+			return err
+		}
+		return firstErr
+	}
 	for _, rec := range records {
 		match := rec.TargetKind == "account" && rec.TargetID == account.ID
 		if !match && rec.TargetKind == "group" {
-			if _, ok := activeGroupIDs[rec.TargetID]; ok {
+			if _, ok := matchedGroupIDs[rec.TargetID]; ok {
 				match = true
 			}
 		}
@@ -155,13 +230,24 @@ func (w *Worker) SyncBoundDNSForAccount(ctx context.Context, account app.Account
 
 // SyncBoundDNSForGroup synchronizes both rg.DomainRecord (if set) and all explicit dns_records bound to rg.ID.
 func (w *Worker) SyncBoundDNSForGroup(ctx context.Context, rg app.RotationGroup, ips []string, verify bool) error {
+	if w.DryRun() {
+		if w.Store != nil {
+			now := time.Now().Unix()
+			if recs, err := w.Store.ListDNSRecordsForTarget("group", rg.ID); err == nil {
+				for _, r := range recs {
+					_ = w.Store.UpdateDNSRecordSync(r.ID, "", "held", "模拟演练模式，未写入服务商", now, false)
+				}
+			}
+		}
+		return nil
+	}
 	var firstErr error
-	if strings.TrimSpace(rg.DomainRecord) != "" && w.ddnsEnabled() {
+	if strings.TrimSpace(rg.DomainRecord) != "" && w.ddnsCanSyncExplicit() {
 		if err := w.syncDNS(ctx, rg.DomainRecord, ips, rg.DNSProxied); err != nil {
 			firstErr = err
 		}
 	}
-	if w.Store == nil || !w.ddnsProviderReady() {
+	if w.Store == nil || !w.ddnsCanSyncExplicit() {
 		return firstErr
 	}
 	recs, err := w.Store.ListDNSRecordsForTarget("group", rg.ID)
@@ -183,7 +269,7 @@ func (w *Worker) SyncBoundDNSForGroup(ctx context.Context, rg app.RotationGroup,
 			continue
 		}
 		changed := r.LastIP != joined
-		if err := w.syncDNS(ctx, r.Record, ips, r.Proxied); err != nil {
+		if err := w.syncDNSWithTTL(ctx, r.Record, ips, r.Proxied, r.TTL); err != nil {
 			_ = w.Store.UpdateDNSRecordSync(r.ID, "", "error", err.Error(), now, true)
 			if firstErr == nil {
 				firstErr = err
@@ -327,7 +413,7 @@ func (w *Worker) syncSingleDNSRecord(ctx context.Context, rec app.DNSRecord, ver
 		return nil
 	}
 	changed := rec.LastIP != joined
-	if err := w.syncDNS(ctx, rec.Record, ips, rec.Proxied); err != nil {
+	if err := w.syncDNSWithTTL(ctx, rec.Record, ips, rec.Proxied, rec.TTL); err != nil {
 		_ = w.Store.UpdateDNSRecordSync(rec.ID, "", "error", err.Error(), now, true)
 		return err
 	}
@@ -412,6 +498,13 @@ func shortHash(value string) string {
 }
 
 func (w *Worker) syncDNS(ctx context.Context, name string, ips []string, proxy bool) error {
+	return w.syncDNSWithTTL(ctx, name, ips, proxy, 0)
+}
+
+func (w *Worker) syncDNSWithTTL(ctx context.Context, name string, ips []string, proxy bool, ttl int) error {
+	if w.DryRun() {
+		return nil
+	}
 	cfg := w.Store.Settings()
 	root := normalizeDDNSDomain(cfg["ddns_domain"])
 	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
@@ -437,5 +530,5 @@ func (w *Worker) syncDNS(ctx context.Context, name string, ips []string, proxy b
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	return notify.SyncA(c, provider, cfg["ddns_id_"+provider], secret, cfg["ddns_cf_zone_id"], root, name, ips, proxy)
+	return notify.SyncAWithTTL(c, provider, cfg["ddns_id_"+provider], secret, cfg["ddns_cf_zone_id"], root, name, ips, proxy, ttl)
 }

@@ -49,6 +49,9 @@ func (f *featureStubCloud) WaitEIPStatus(ctx context.Context, region, allocID, t
 func (f *featureStubCloud) WaitInstanceReady(ctx context.Context, region, instanceID string, timeout time.Duration) error {
 	return nil
 }
+func (f *featureStubCloud) GetTraffic(ctx context.Context, region string) (float64, error) {
+	return 0, cloud.ErrMetricNoData
+}
 
 func TestTrustedProxyRemoteIPAndLogoURLValidation(t *testing.T) {
 	st, err := store.Open(t.TempDir())

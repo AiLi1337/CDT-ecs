@@ -131,7 +131,7 @@ func (s *Store) PoolLimit(a app.Account) float64 {
 }
 func archive(tx *sql.Tx, id int64, missing bool) error {
 	if missing {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO handoff_members SELECT m.account_id,m.rotation_id,m.priority,g.updated_at FROM rotation_members m JOIN rotation_groups g ON g.id=m.rotation_id JOIN accounts a ON a.id=m.account_id WHERE m.account_id=? AND a.auto_start_blocked=0 AND EXISTS(SELECT 1 FROM spot_templates t WHERE t.enabled=1 AND t.group_key=a.group_key AND (t.instance_id=a.instance_id OR t.account_id=a.id OR t.instance_id=''))`, id); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO handoff_members(account_id,rotation_id,priority,revision,slot_name,hours,start_time,end_time,start_day,end_day,off_action,member_enabled) SELECT m.account_id,m.rotation_id,m.priority,g.updated_at,COALESCE(m.slot_name,''),COALESCE(m.hours,0),COALESCE(m.start_time,''),COALESCE(m.end_time,''),COALESCE(m.start_day,0),COALESCE(m.end_day,0),COALESCE(m.off_action,'keep'),COALESCE(m.member_enabled,1) FROM rotation_members m JOIN rotation_groups g ON g.id=m.rotation_id JOIN accounts a ON a.id=m.account_id WHERE m.account_id=? AND a.auto_start_blocked=0 AND EXISTS(SELECT 1 FROM spot_templates t WHERE t.enabled=1 AND t.group_key=a.group_key AND (t.instance_id=a.instance_id OR t.account_id=a.id OR t.instance_id=''))`, id); err != nil {
 			return err
 		}
 	}
@@ -157,6 +157,7 @@ func (s *Store) Rebind(oldID, newID int64) error {
 	defer tx.Rollback()
 	_, _ = tx.Exec(`UPDATE dns_records SET target_id=? WHERE target_kind='account' AND target_id=?`, newID, oldID)
 	_, _ = tx.Exec(`UPDATE keepalives SET account_id=? WHERE account_id=? AND NOT EXISTS(SELECT 1 FROM keepalives WHERE account_id=?)`, newID, oldID, newID)
+	_, _ = tx.Exec(`DELETE FROM keepalives WHERE account_id=?`, oldID)
 	var all, valid int
 	if err = tx.QueryRow(`SELECT count(*),count(g.id) FROM handoff_members h LEFT JOIN rotation_groups g ON h.rotation_id=g.id AND g.updated_at=h.revision WHERE h.account_id=?`, oldID).Scan(&all, &valid); err != nil {
 		return err
@@ -167,10 +168,10 @@ func (s *Store) Rebind(oldID, newID int64) error {
 	if valid != all || all > 1 {
 		return fmt.Errorf("原编排已修改或存在冲突，请核对新实例归属")
 	}
-	if _, err = tx.Exec(`INSERT INTO rotation_members(rotation_id,account_id,priority) SELECT rotation_id,?,priority FROM handoff_members WHERE account_id=?`, newID, oldID); err != nil {
+	if _, err = tx.Exec(`INSERT INTO rotation_members(rotation_id,account_id,priority,slot_name,hours,start_time,end_time,start_day,end_day,off_action,member_enabled) SELECT rotation_id,?,priority,COALESCE(slot_name,''),COALESCE(hours,0),COALESCE(start_time,''),COALESCE(end_time,''),COALESCE(start_day,0),COALESCE(end_day,0),COALESCE(off_action,'keep'),COALESCE(member_enabled,1) FROM handoff_members WHERE account_id=?`, newID, oldID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`UPDATE rotation_groups SET active_account_id=CASE WHEN active_account_id=? THEN ? ELSE active_account_id END,plan=json_set(plan,'$.hours',(SELECT json_group_array(CASE WHEN value=? THEN ? ELSE value END) FROM json_each(plan,'$.hours'))) WHERE id IN (SELECT rotation_id FROM handoff_members WHERE account_id=?)`, oldID, newID, oldID, newID, oldID); err != nil {
+	if _, err = tx.Exec(`UPDATE rotation_groups SET active_account_id=CASE WHEN active_account_id=? THEN ? ELSE active_account_id END,plan=CASE WHEN json_type(plan,'$.hours')='array' THEN json_set(plan,'$.hours',json((SELECT json_group_array(CASE WHEN value=? THEN ? ELSE value END) FROM json_each(plan,'$.hours')))) ELSE plan END WHERE id IN (SELECT rotation_id FROM handoff_members WHERE account_id=?)`, oldID, newID, oldID, newID, oldID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM handoff_members WHERE account_id=?", oldID); err != nil {

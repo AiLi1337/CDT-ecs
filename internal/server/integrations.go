@@ -56,7 +56,8 @@ func (s *Server) validateIntegrations(data map[string]any) error {
 		}
 		if truthy(dns["enabled"]) && provider != "cloudflare" {
 			cfg, _ := dns[provider].(map[string]any)
-			if stringValue(cfg["id"]) == "" || stringValue(cfg["secret"]) == "" || stringValue(dns["domain"]) == "" {
+			hasSec := stringValue(cfg["secret"]) != "" || keepsStoredSecret(cfg, "secret", s.Store.GetSetting("ddns_secret_"+provider, ""))
+			if stringValue(cfg["id"]) == "" || !hasSec || stringValue(dns["domain"]) == "" {
 				return fmt.Errorf("请填写 DNS 域名和独立凭据")
 			}
 		}
@@ -96,7 +97,7 @@ func (s *Server) backupTarget(b map[string]any) (backupDestination, error) {
 			return t, err
 		}
 	}
-	if t.Password == "********" {
+	if keepsStoredSecret(b, "password", cfg["backup_password"]) {
 		var err error
 		t.Password, err = s.Store.OpenSecret(cfg["backup_password"])
 		if err != nil {
@@ -145,21 +146,33 @@ func (s *Server) saveIntegrations(data map[string]any) error {
 	if dns, ok := data["Ddns"].(map[string]any); ok {
 		for _, p := range []string{"alidns", "dnspod", "huawei"} {
 			if v, ok := dns[p].(map[string]any); ok {
-				settings["ddns_id_"+p] = stringValue(v["id"])
-				if err := seal("ddns_secret_"+p, stringValue(v["secret"])); err != nil {
-					return err
+				if rawID, hasID := v["id"]; hasID {
+					settings["ddns_id_"+p] = stringValue(rawID)
+				}
+				if rawSec, hasSec := v["secret"]; hasSec {
+					if err := seal("ddns_secret_"+p, stringValue(rawSec)); err != nil {
+						return err
+					}
 				}
 			}
 		}
 	}
 	if b, ok := data["RemoteBackup"].(map[string]any); ok {
 		for _, k := range []string{"provider", "url", "region", "user", "time"} {
-			settings["backup_"+k] = stringValue(b[k])
+			if rawVal, exists := b[k]; exists {
+				settings["backup_"+k] = stringValue(rawVal)
+			}
 		}
-		settings["backup_enabled"] = bool01(b["enabled"])
+		if rawEnabled, exists := b["enabled"]; exists {
+			settings["backup_enabled"] = bool01(rawEnabled)
+		} else if s.Store.GetSetting("backup_enabled", "") == "" {
+			settings["backup_enabled"] = "0"
+		}
 		for _, k := range []string{"secret", "password"} {
-			if err := seal("backup_"+k, stringValue(b[k])); err != nil {
-				return err
+			if rawVal, exists := b[k]; exists {
+				if err := seal("backup_"+k, stringValue(rawVal)); err != nil {
+					return err
+				}
 			}
 		}
 	}

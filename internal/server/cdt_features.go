@@ -39,9 +39,6 @@ func (s *Server) startEIPReplace(w http.ResponseWriter, data map[string]any) {
 		s.error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !syncMode {
-		go hw.DriveEIPReplacement(rctx(), task.ID)
-	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "data": task})
 }
 
@@ -73,8 +70,17 @@ func (s *Server) rollbackEIPReplace(w http.ResponseWriter, data map[string]any) 
 		s.error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !syncMode {
-		go hw.DriveEIPReplacement(rctx(), task.ID)
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": task})
+}
+
+func (s *Server) retryEIPReplace(w http.ResponseWriter, data map[string]any) {
+	id := int64(number(data["accountId"], 0))
+	syncMode := truthy(data["sync"])
+	hw := s.helperWorker()
+	task, err := hw.RetryEIPReplacement(rctx(), id, syncMode)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "data": task})
 }
@@ -87,9 +93,6 @@ func (s *Server) releaseOldEIP(w http.ResponseWriter, data map[string]any) {
 	if err != nil {
 		s.error(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if !syncMode {
-		go hw.DriveEIPReplacement(rctx(), task.ID)
 	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "data": task})
 }

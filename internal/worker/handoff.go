@@ -13,7 +13,7 @@ import (
 
 func (w *Worker) conflict(g app.RotationGroup) error {
 	var n int
-	if err := w.Store.DB.QueryRow(`SELECT count(*) FROM rotation_members m JOIN rotation_members x ON m.account_id=x.account_id AND m.rotation_id<>x.rotation_id JOIN rotation_groups g ON x.rotation_id=g.id WHERE g.enabled=1 AND m.rotation_id=?`, g.ID).Scan(&n); err != nil {
+	if err := w.Store.DB.QueryRow(`SELECT count(*) FROM rotation_members m JOIN rotation_members x ON m.account_id=x.account_id AND m.rotation_id<>x.rotation_id JOIN rotation_groups g ON x.rotation_id=g.id WHERE g.enabled=1 AND COALESCE(m.member_enabled,1)=1 AND COALESCE(x.member_enabled,1)=1 AND m.rotation_id=?`, g.ID).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -67,7 +67,7 @@ type cut struct {
 
 func cutKey(id int64) string { return fmt.Sprint("cut_", id) }
 func (w *Worker) beginCut(g app.RotationGroup, old, target app.Account, now time.Time) (string, error) {
-	data, _ := json.Marshal(cut{old.ID, target.ID, now.Unix() + int64(g.Plan.Grace), g.UpdatedAt, target.PublicIP, old.PublicIP})
+	data, _ := json.Marshal(cut{old.ID, target.ID, now.Unix() + int64(g.Plan.Grace), g.UpdatedAt, effectiveAccountIP(target), effectiveAccountIP(old)})
 	err := w.Store.SetSetting(cutKey(g.ID), string(data))
 	return "已切换，等待缓冲后复核", err
 }
@@ -95,10 +95,17 @@ func (w *Worker) resumeCut(ctx context.Context, g app.RotationGroup, all map[int
 			return "", true, fmt.Errorf("无法复核目标")
 		}
 		v, err := c.DescribeInstance(ctx, a.RegionID, a.InstanceID)
-		good = err == nil && v != nil && v.Status == "Running" && (p.IP == "" || v.PublicIP == p.IP) && probeService(ctx, p.IP, g.Plan.Port) == nil
+		liveIP := ""
+		if v != nil {
+			liveIP = v.PublicIP
+		}
+		if liveIP == "" {
+			liveIP = effectiveAccountIP(a)
+		}
+		good = err == nil && v != nil && v.Status == "Running" && (p.IP == "" || liveIP == p.IP) && probeService(ctx, p.IP, g.Plan.Port) == nil
 	}
 	if !good {
-		if w.Store.StopBlocked(old.ID) || old.InstanceStatus != "Running" || old.AutoStartBlocked || old.PublicIP != p.OldIP || old.ScheduleBlockedByTraffic || old.SoftBreakerState != "" || probeService(ctx, p.OldIP, g.Plan.Port) != nil {
+		if w.Store.StopBlocked(old.ID) || old.InstanceStatus != "Running" || old.AutoStartBlocked || effectiveAccountIP(old) != p.OldIP || old.ScheduleBlockedByTraffic || old.SoftBreakerState != "" || probeService(ctx, p.OldIP, g.Plan.Port) != nil {
 			return "", true, fmt.Errorf("新旧服务均无法确认，保留现状，请人工接管")
 		}
 		if g.DomainRecord != "" {
@@ -106,6 +113,10 @@ func (w *Worker) resumeCut(ctx context.Context, g app.RotationGroup, all map[int
 				return "", true, fmt.Errorf("回滚缺少原地址")
 			}
 			if err := w.syncRotationDNS(ctx, g, []string{p.OldIP}); err != nil {
+				return "", true, err
+			}
+		} else if p.OldIP != "" && w.ddnsCanSyncExplicit() {
+			if err := w.SyncBoundDNSForGroup(ctx, g, []string{p.OldIP}, true); err != nil {
 				return "", true, err
 			}
 		}
@@ -117,7 +128,7 @@ func (w *Worker) resumeCut(ctx context.Context, g app.RotationGroup, all map[int
 		return "已回滚", true, nil
 	}
 	shouldStopOld := g.Mode == "shift" || g.Mode == "runtime"
-	if g.Mode == "balance" {
+	if g.Mode == "balance" || g.Mode == "budget" {
 		for _, m := range g.Members {
 			if m.AccountID == old.ID && m.OffAction == "stop" {
 				shouldStopOld = true
@@ -135,6 +146,7 @@ func (w *Worker) resumeCut(ctx context.Context, g app.RotationGroup, all map[int
 			return "", true, err
 		}
 		_ = w.Store.SetInstanceStatus(old.ID, "Stopping")
+		_ = w.Store.SetSetting(quietWindowKey(old.ID), "stop")
 		w.markRotationAwaiting(g.ID, now)
 	}
 	if err := w.Store.UpdateRotationActive(g.ID, a.ID, "业务复核通过", now); err != nil {

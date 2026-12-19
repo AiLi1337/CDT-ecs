@@ -441,3 +441,75 @@ func TestCDTFeaturesAuthCSRFAndEndToEndHandlers(t *testing.T) {
 		t.Fatalf("expected completed state after release_old_eip, got %+v", relObj)
 	}
 }
+
+func TestGetRotationGroupsEnrichesAccountPoolRemainingTraffic(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.SaveGroups([]app.AccountGroup{
+		{GroupKey: "g-ml", AccessKeyID: "AK-ML", AccessKeySecret: "sec", RegionID: "cn-shenzhen", MaxTraffic: 20, Remark: "深圳20G"},
+		{GroupKey: "g-hk", AccessKeyID: "AK-HK", AccessKeySecret: "sec", RegionID: "cn-hongkong", MaxTraffic: 200, Remark: "香港200G"},
+	})
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID: "AK-ML", AccessKeySecret: "sec", RegionID: "cn-shenzhen",
+		InstanceID: "i-ml-1", InstanceName: "ml-node", GroupKey: "g-ml",
+		MaxTraffic: 20, TrafficUsed: 5, TrafficAPIStatus: "ok",
+		PublicIP: "203.0.113.41", InstanceStatus: "Running", CloudPresence: "present",
+	})
+	_ = st.UpsertAccount(app.Account{
+		AccessKeyID: "AK-HK", AccessKeySecret: "sec", RegionID: "cn-hongkong",
+		InstanceID: "i-hk-1", InstanceName: "hk-node", GroupKey: "g-hk",
+		MaxTraffic: 200, TrafficUsed: 0, TrafficAPIStatus: "ok",
+		PublicIP: "203.0.113.42", InstanceStatus: "Running", CloudPresence: "present",
+	})
+	accs, _ := st.LoadAccounts(false)
+	var idML, idHK int64
+	for _, a := range accs {
+		if a.InstanceID == "i-ml-1" {
+			idML = a.ID
+		} else {
+			idHK = a.ID
+		}
+	}
+
+	// Seed CDT cache: Hong Kong account pool already consumed 120 GB even though i-hk-1 CMS is 0.00 GB!
+	month := app.BillingNow(time.Now()).Format("2006-01")
+	_ = st.SetSharedBillingCache(app.PoolKey("AK-HK", "cn-hongkong"), "cdt_traffic", month, map[string]any{"traffic": 120.0})
+	_ = st.SetSharedBillingCache(app.PoolKey("AK-ML", "cn-shenzhen"), "cdt_traffic", month, map[string]any{"traffic": 5.0})
+
+	if _, err := st.SaveRotationGroup(app.RotationGroup{
+		Name: "Pool-Enrich", Mode: "balance", Enabled: true, BalanceDiffGB: 5,
+		Members: []app.RotationMember{
+			{AccountID: idML, Priority: 1, OffAction: "stop"},
+			{AccountID: idHK, Priority: 2, OffAction: "stop"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(st, t.TempDir(), "", "setup-tok", nil)
+	rec := httptest.NewRecorder()
+	srv.getRotationGroups(rec)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("getRotationGroups status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Data []app.RotationGroup `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) != 1 || len(out.Data[0].Members) != 2 {
+		t.Fatalf("unexpected rotation groups payload: %+v", out.Data)
+	}
+	mML, mHK := out.Data[0].Members[0], out.Data[0].Members[1]
+	if !mML.PoolAvailable || mML.PoolTrafficMax != 20 || mML.PoolTrafficUsed != 5 || mML.PoolRemaining != 15 {
+		t.Fatalf("unexpected mainland member pool stats: %+v", mML)
+	}
+	if !mHK.PoolAvailable || mHK.PoolTrafficMax != 200 || mHK.PoolTrafficUsed != 120 || mHK.PoolRemaining != 80 || mHK.InstanceTrafficUsed != 0 {
+		t.Fatalf("unexpected hongkong member pool stats (expected CDT 120/200 -> 80 remaining, inst=0): %+v", mHK)
+	}
+}

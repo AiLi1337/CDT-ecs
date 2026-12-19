@@ -13,8 +13,11 @@
     { id: 'flat',    name: '扁平风',   short: '扁平', tag: 'Pure Bauhaus',  desc: '零阴影零渐变、包豪斯高饱和几何色块', logo: img('flat', 'logo'),    hero: img('flat', 'hero'),    swatches: ['#EEF2F7', '#2563EB', '#F97316', '#10B981'] },
     { id: 'apple',   name: '苹果风',   short: '苹果', tag: 'Liquid Glass',  desc: 'macOS 液态毛玻璃、超椭圆与光学折射', logo: img('apple', 'logo'),   hero: img('apple', 'hero'),   swatches: ['#F5F5F7', '#007AFF', '#34C759', '#5856D6'] },
     { id: 'aurora',  name: '极光风',   short: '极光', tag: 'Aurora Prism',  desc: '北极流光幻彩边框、棱镜晕染与柔光星芒', logo: img('aurora', 'logo'),  hero: img('aurora', 'hero'),  swatches: ['#0B0D1A', '#8B5CF6', '#EC4899', '#06B6D4'] },
-    { id: 'cyber',   name: '赛博风',   short: '赛博', tag: 'Cyber Neon',    desc: '夜之城斜切机能、霓虹双色故障与扫描线', logo: img('cyber', 'logo'),   hero: img('cyber', 'hero'),   swatches: ['#09080D', '#FCEE0A', '#FF0055', '#00F0FF'] },
-    { id: 'inkgold', name: '黑金风',   short: '黑金', tag: 'Atelier Gold',  desc: '曜石黑与 18K 拉丝香槟金、高定腕表纹饰', logo: img('inkgold', 'logo'), hero: img('inkgold', 'hero'), swatches: ['#0F0D0B', '#1C1814', '#D4AF37', '#F3E5AB'] }
+    { id: 'cyber',     name: '赛博风',   short: '赛博', tag: 'Cyber Neon',    desc: '夜之城斜切机能、霓虹双色故障与扫描线', logo: img('cyber', 'logo'),     hero: img('cyber', 'hero'),     swatches: ['#09080D', '#FCEE0A', '#FF0055', '#00F0FF'] },
+    { id: 'inkgold',   name: '黑金风',   short: '黑金', tag: 'Atelier Gold',  desc: '曜石黑与 18K 拉丝香槟金、高定腕表纹饰', logo: img('inkgold', 'logo'),   hero: img('inkgold', 'hero'),   swatches: ['#0F0D0B', '#1C1814', '#D4AF37', '#F3E5AB'] },
+    { id: 'botanical', name: '翠竹林风', short: '林境', tag: 'Nordic Sage',   desc: '京都翠竹宣纸、翡翠叶脉与雪松暖韵',     logo: img('botanical', 'logo'), hero: img('botanical', 'hero'), swatches: ['#F2F6F3', '#1B4332', '#2D6A4F', '#C97B4B'] },
+    { id: 'oceanic',   name: '深海潮汐', short: '深海', tag: 'Abyssal Tide',  desc: '马里亚纳渊蓝、声呐波纹与珊瑚浮标',     logo: img('oceanic', 'logo'),   hero: img('oceanic', 'hero'),   swatches: ['#040F1C', '#0369A1', '#22D3EE', '#FB7185'] },
+    { id: 'sakura',    name: '樱雾和纸', short: '和风', tag: 'Washi Sakura',  desc: '京都越前和纸、月影樱瓣与金箔漆器',     logo: img('sakura', 'logo'),    hero: img('sakura', 'hero'),    swatches: ['#FDF8F9', '#2B1B24', '#D64571', '#E6B86A'] }
   ];
 
   const VALID_IDS = new Set(THEMES.map((t) => t.id));
@@ -232,6 +235,48 @@
     palette:'M12 2.5L21.5 12 12 21.5 2.5 12zM12 6.5L17.5 12 12 17.5 6.5 12z'
   };
 
+  /* 8. BOTANICAL — Organic Bamboo-Arch Contours + Jade Leaf Pip */
+  const BOT_LEAF = 'M17.5 3c2.4 0 3.7 1.3 3.7 3.7-2.4 0-3.7-1.3-3.7-3.7z';
+  const BOTANICAL = {
+    dashboard:'M4 12c0-4.4 3.6-8 8-8s8 3.6 8 8v5.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5zM8 14c1.6-3.2 6.4-3.2 8 0M12 9v3',
+    instances:'M5 6.5C5 5.1 6.1 4 7.5 4h9C17.9 4 19 5.1 19 6.5v3c0 1.4-1.1 2.5-2.5 2.5h-9C6.1 12 5 10.9 5 9.5zm0 8C5 13.1 6.1 12 7.5 12h9c1.4 0 2.5 1.1 2.5 2.5v3c0 1.4-1.1 2.5-2.5 2.5h-9C6.1 20 5 18.9 5 17.5z',
+    accounts:'M4 8.5A3.5 3.5 0 0 1 7.5 5h9A3.5 3.5 0 0 1 20 8.5v7a3.5 3.5 0 0 1-3.5 3.5h-9A3.5 3.5 0 0 1 4 15.5zM8 11c2.5 2.2 5.5 2.2 8 0',
+    rotation:'M6 12a6 6 0 0 1 10.4-4M18 12a6 6 0 0 1-10.4 4M14 5.5l2.6 2.5-3 .6M10 18.5L7.4 16l3-.6',
+    logs:'M6 4h9.5L19 7.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 10h8M8 14h6',
+    settings:'M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4L18 18M18 6l-1.6 1.6M7.6 16.4L6 18',
+    trend:'M4 18c3-1.5 4-6.5 7.5-6s4.5-4.5 8.5-6.5M4 20h16',
+    protect:'M12 3c3.5 2.2 7 2.8 7 8 0 4.8-3.1 8-7 10-3.9-2-7-5.2-7-10 0-5.2 3.5-5.8 7-8zM9 12c1.2 1.2 2.2 2 3 2.6 1.5-2 3-3.6 4.5-4.8',
+    palette:'M12 3.5c4.7 0 8.5 3.4 8.5 7.8 0 2.6-1.8 4.2-4 4.2h-1.8c-.8 0-1.4.6-1.4 1.4 0 1.4-1 2.6-2.5 2.6-4.2 0-7.3-3.4-7.3-7.8 0-4.6 3.8-8.2 8.5-8.2z'
+  };
+
+  /* 9. OCEANIC — Nautical Sonar Contours + Twin Wave Baseline + Coral Buoy */
+  const OC_WAVE = 'M3.5 21.2q4.25-1.5 8.5 0t8.5 0';
+  const OCEANIC = {
+    dashboard:'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM12 12l4.2-4.2M12 7.5v1M16.5 12h-1M7.5 12h1',
+    instances:'M4 6h16v4.5H4zM4 13h16v4.5H4zM7 8.2h2.5M7 15.2h2.5',
+    accounts:'M3.5 7.5A2.5 2.5 0 0 1 6 5h12a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1-2.5-2.5zM3.5 10h17',
+    rotation:'M4.5 11.5a7.5 7.5 0 0 1 13.8-4M19.5 12.5a7.5 7.5 0 0 1-13.8 4M18.5 4.5v3.5H15M5.5 19.5V16H9',
+    logs:'M5 4h14v14H5zM8 8.5h8M8 12h8M8 15.2h4.5',
+    settings:'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 4v2.5M12 17.5V20',
+    trend:'M3.5 16c2.5-4.5 5-4.5 7.5 0s5-5.5 9.5-8.5M16.5 7.5h4v4',
+    protect:'M12 3l7.5 3v5.5c0 4.5-3 7.5-7.5 9.2-4.5-1.7-7.5-4.7-7.5-9.2V6zM12 8v5',
+    palette:'M12 3.5L20 12l-8 8.5L4 12zM12 7.5v9M8 12h8'
+  };
+
+  /* 10. SAKURA — Kyoto Monoline Kamon Crest + Washi Octagon Seal + Blossom Floret */
+  const SAK_FLORET = 'M19.2 3.2l.6 1.5 1.5.4-1.2 1 .2 1.6-1.3-.9-1.4.8.3-1.5-1.1-1.1 1.5-.3z';
+  const SAKURA = {
+    dashboard:'M12 3.5L19 7.8v8.4L12 20.5 5 16.2V7.8zM12 8v4l3 2',
+    instances:'M4.5 5.5h15v5h-15zM4.5 13.5h15v5h-15zM12 8h.02M12 16h.02',
+    accounts:'M4 6.5h16v11H4zM4 10h16M9 14h6',
+    rotation:'M12 4a8 8 0 0 1 7.6 5.5M19.6 14.5A8 8 0 0 1 12 20M12 20a8 8 0 0 1-7.6-5.5M4.4 9.5A8 8 0 0 1 12 4',
+    logs:'M5.5 4h13v16h-13zM8.5 8.5h7M8.5 12h7M8.5 15.5h4',
+    settings:'M12 4.2l2.4 2 3.2-.4.8 3.1 2.4 2.1-2.4 2.1-.8 3.1-3.2-.4-2.4 2-2.4-2-3.2.4-.8-3.1-2.4-2.1 2.4-2.1.8-3.1 3.2.4zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+    trend:'M4 17.5h16M5.5 14.5c2.5-1 4-5.5 6.5-5s4-3.5 6.5-5',
+    protect:'M12 3l7.2 2.8v6c0 4.5-3 7.7-7.2 9.4-4.2-1.7-7.2-4.9-7.2-9.4v-6zM9.2 12l2 2 3.6-3.8',
+    palette:'M12 4c2 0 3.2 1.8 2.4 3.5 1.8-.8 3.8.5 3.6 2.5-.2 2-2.2 2.8-3.6 2 1.2 1.5.5 3.8-1.4 4.2-1.6.4-2.8-.8-3-2.2-.2 1.4-1.4 2.6-3 2.2-1.9-.4-2.6-2.7-1.4-4.2-1.4.8-3.4 0-3.6-2-.2-2 1.8-3.3 3.6-2.5C8.8 5.8 10 4 12 4z'
+  };
+
   function renderIconByTheme(h, rawStyle, rawName, isNav) {
     const style = normalizeStyle(rawStyle);
     const name = rawName || 'star';
@@ -256,7 +301,7 @@
       if (bg) kids.push(h('rect', { x: 1, y: 1, width: 22, height: 22, rx: 5.5, fill: bg, stroke: 'none' }));
       const pFill = bg ? '#FFFFFF' : 'currentColor';
       const sFill = bg ? '#FDE047' : 'var(--flat-sec, #f97316)';
-      const cFill = bg || 'var(--panel, #ffffff)';
+      const cFill = bg || 'var(--flat-cut, var(--panel, #ffffff))';
       const sc = bg ? 'translate(3.4,3.4) scale(0.716)' : undefined;
       const body = [h('path', { d: s[0], fill: pFill, stroke: 'none' })];
       if (s[1]) body.push(h('path', { d: s[1], fill: sFill, stroke: 'none' }));
@@ -307,6 +352,43 @@
       ]));
       kids.push(h('polygon', { points: '19.5,2.2 21.3,4 19.5,5.8 17.7,4', fill: 'var(--gold-line, #d4af37)', stroke: 'none' }));
       return h('svg', { viewBox: '0 0 24 24', class: 'theme-svg theme-svg-inkgold', focusable: 'false', 'aria-hidden': 'true' }, kids);
+    }
+    if (style === 'botanical') {
+      const d = BOTANICAL[name] || SF[name] || SF.star;
+      const kids = [];
+      if (isNav) {
+        kids.push(h('circle', { cx: 12, cy: 12, r: 10.2, fill: 'var(--bot-tint, rgba(45,106,79,0.12))', stroke: 'var(--bot-line, #2d6a4f)', 'stroke-width': '1.05', 'stroke-dasharray': '4 2.2' }));
+      }
+      kids.push(h('g', isNav ? { transform: 'translate(3.4,3.4) scale(0.716)' } : null, [
+        h('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.62', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      ]));
+      kids.push(h('path', { d: BOT_LEAF, fill: 'var(--bot-leaf, #52b788)', stroke: 'none' }));
+      return h('svg', { viewBox: '0 0 24 24', class: 'theme-svg theme-svg-botanical', focusable: 'false', 'aria-hidden': 'true' }, kids);
+    }
+    if (style === 'oceanic') {
+      const d = OCEANIC[name] || (TECH[name] && TECH[name][0]) || SF.star;
+      const kids = [];
+      if (isNav) {
+        kids.push(h('circle', { cx: 12, cy: 12, r: 10.3, fill: 'var(--oc-tint, rgba(14,165,233,0.12))', stroke: 'var(--oc-ring, #0ea5e9)', 'stroke-width': '1.15' }));
+      }
+      kids.push(h('g', isNav ? { transform: 'translate(3.5,3.2) scale(0.708)' } : { transform: 'translate(0,-0.8) scale(0.95)' }, [
+        h('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.65', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      ]));
+      if (!isNav) kids.push(h('path', { d: OC_WAVE, fill: 'none', stroke: 'var(--oc-ring, #0ea5e9)', 'stroke-width': '1.25', 'stroke-linecap': 'round', opacity: '0.78' }));
+      kids.push(h('circle', { cx: 19.6, cy: 4.4, r: 1.55, fill: 'var(--oc-coral, #fb7185)', stroke: 'none' }));
+      return h('svg', { viewBox: '0 0 24 24', class: 'theme-svg theme-svg-oceanic', focusable: 'false', 'aria-hidden': 'true' }, kids);
+    }
+    if (style === 'sakura') {
+      const d = SAKURA[name] || (MIN[name] && MIN[name][0]) || SF.star;
+      const kids = [];
+      if (isNav) {
+        kids.push(h('polygon', { points: '7.6,1.6 16.4,1.6 22.4,7.6 22.4,16.4 16.4,22.4 7.6,22.4 1.6,16.4 1.6,7.6', fill: 'var(--sak-tint, rgba(214,69,113,0.11))', stroke: 'var(--sak-blossom, #d64571)', 'stroke-width': '1.05' }));
+      }
+      kids.push(h('g', isNav ? { transform: 'translate(3.3,3.3) scale(0.725)' } : null, [
+        h('path', { d, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.52', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+      ]));
+      kids.push(h('path', { d: SAK_FLORET, fill: 'var(--sak-blossom, #d64571)', stroke: 'none' }));
+      return h('svg', { viewBox: '0 0 24 24', class: 'theme-svg theme-svg-sakura', focusable: 'false', 'aria-hidden': 'true' }, kids);
     }
     return null;
   }
@@ -377,8 +459,8 @@
     }
   }
 
-  /* 8-Theme GPU Ambient Canvas + Spring Micro-Tilt + Interactive Burst Engine */
-  const SPOTLIGHT_STYLES = new Set(['tech', 'apple', 'aurora', 'inkgold']);
+  /* 11-Theme GPU Ambient Canvas + Spring Micro-Tilt + Interactive Burst Engine */
+  const SPOTLIGHT_STYLES = new Set(['tech', 'apple', 'aurora', 'inkgold', 'botanical', 'oceanic', 'sakura']);
   let fxBound = false;
 
   function bindInteractiveFX() {
@@ -488,6 +570,9 @@
         : st === 'aurora' ? ['#a855f7', '#ec4899', '#06b6d4']
         : st === 'inkgold' ? ['#d4af37', '#f3e5ab', '#b88924']
         : st === 'tech' ? ['#00e5ff', '#00f59b', '#38bdf8']
+        : st === 'botanical' ? ['#2d6a4f', '#52b788', '#c97b4b']
+        : st === 'oceanic' ? ['#0ea5e9', '#22d3ee', '#fb7185']
+        : st === 'sakura' ? ['#d64571', '#f472b6', '#e6b86a']
         : ['#007aff', '#5856d6', '#34c759'];
       const count = st === 'flat' ? 7 : 5;
       for (let i = 0; i < count; i++) {
@@ -511,7 +596,7 @@
         return;
       }
       const st = html.getAttribute('data-style') || 'classic';
-      const ambient = st === 'tech' || st === 'aurora' || st === 'cyber' || st === 'inkgold' || st === 'apple';
+      const ambient = st === 'tech' || st === 'aurora' || st === 'cyber' || st === 'inkgold' || st === 'apple' || st === 'botanical' || st === 'oceanic' || st === 'sakura';
       const activeInteractive = bursts.length > 0 || (now - lastPtrAt < 320 && (st === 'tech' || st === 'minimal'));
       /* Adaptive frame pacing: 60fps during bursts/pointer tracking, ~26fps (38ms) during passive ambient drift */
       const minGap = activeInteractive ? 14 : 38;
@@ -630,6 +715,52 @@
           g.addColorStop(0, o.c); g.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.fillStyle = g; ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2); ctx.fill();
         });
+        ctx.restore();
+      } else if (st === 'botanical') {
+        ctx.save();
+        for (let i = 0; i < 18; i++) {
+          const p = pts[i];
+          p.y = (p.y - 0.00019 * dt + 1) % 1;
+          const x = (p.x + Math.sin(t * 0.45 + p.p) * 0.015) * cw, y = p.y * ch;
+          const al = (0.14 + 0.16 * (0.5 + 0.5 * Math.sin(t * 1.1 + p.p))) * (dark ? 1.1 : 0.72);
+          ctx.fillStyle = i % 3 === 0 ? `rgba(201,123,75,${al})` : `rgba(82,183,136,${al})`;
+          ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(t * 0.6 + p.p) * 0.7 + 0.4);
+          ctx.beginPath(); ctx.ellipse(0, 0, p.s * 1.9, p.s * 0.85, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
+        ctx.restore();
+      } else if (st === 'oceanic') {
+        ctx.save();
+        const col = dark ? '34,211,238' : '3,105,161';
+        const sx = cw * 0.88, sy = 148;
+        ctx.strokeStyle = `rgba(${col},${dark ? 0.11 : 0.07})`;
+        ctx.lineWidth = 1;
+        const pulse = (t * 0.35) % 1;
+        [0.35, 0.7, pulse].forEach((k) => {
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(8, k * 124), 0, Math.PI * 2); ctx.stroke();
+        });
+        for (let i = 0; i < 20; i++) {
+          const p = pts[i];
+          p.y = (p.y - (0.00028 + (i % 3) * 0.00012) * dt + 1) % 1;
+          const x = (p.x + Math.sin(t * 0.7 + p.p) * 0.009) * cw, y = p.y * ch;
+          const al = (0.14 + 0.16 * Math.sin(t * 1.4 + p.p)) * (dark ? 1 : 0.62);
+          ctx.strokeStyle = i % 5 === 0 ? `rgba(251,113,133,${al})` : `rgba(${col},${al})`;
+          ctx.beginPath(); ctx.arc(x, y, p.s * 1.15, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.restore();
+      } else if (st === 'sakura') {
+        ctx.save();
+        for (let i = 0; i < 18; i++) {
+          const p = pts[i];
+          p.y = (p.y + (0.00032 + (i % 3) * 0.0001) * dt) % 1;
+          p.x = (p.x + 0.00012 * dt) % 1;
+          const x = (p.x + Math.sin(t * 0.65 + p.p) * 0.018) * cw, y = p.y * ch;
+          const al = (0.16 + 0.16 * (0.5 + 0.5 * Math.sin(t * 1.2 + p.p))) * (dark ? 1.0 : 0.75);
+          ctx.fillStyle = i % 5 === 0 ? `rgba(230,184,106,${al})` : `rgba(244,114,182,${al})`;
+          ctx.save(); ctx.translate(x, y); ctx.rotate(t * 0.5 + p.p);
+          ctx.beginPath(); ctx.ellipse(0, 0, p.s * 1.7, p.s * 0.95, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.restore();
+        }
         ctx.restore();
       } else if (st === 'minimal' && px > 0 && py > 0) {
         ctx.save();

@@ -7,6 +7,7 @@ import (
 
 	"github.com/clawpai/CDT-ecs/internal/app"
 	"github.com/clawpai/CDT-ecs/internal/cloud"
+	"github.com/clawpai/CDT-ecs/internal/store"
 )
 
 func quietWindowKey(accountID int64) string {
@@ -15,6 +16,18 @@ func quietWindowKey(accountID int64) string {
 
 func dnsVerifyPendingKey(accountID int64) string {
 	return fmt.Sprintf("dns_verify_pending_%d", accountID)
+}
+
+// StopInstancePreferredPublic exposes stopInstancePreferred for server handlers.
+func StopInstancePreferredPublic(ctx context.Context, st *store.Store, client cloud.Client, account *app.Account, globalShutdownMode string, forceStop bool) (string, error) {
+	actualMode, fellBack, err := cloud.StopWithPreferredMode(ctx, client, account.RegionID, account.InstanceID, account.PreferredStopMode, globalShutdownMode, forceStop)
+	if err == nil {
+		account.StoppedMode = actualMode
+		if fellBack && st != nil {
+			st.AddLog("warning", fmt.Sprintf("实例 %s 不支持节省停机 (StopCharging)，已自动回退为普通停机 (KeepCharging)", account.InstanceID))
+		}
+	}
+	return actualMode, err
 }
 
 func (w *Worker) stopInstancePreferred(ctx context.Context, client cloud.Client, account *app.Account, globalShutdownMode string, forceStop bool) (string, error) {

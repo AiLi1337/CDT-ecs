@@ -274,7 +274,13 @@ func (s *Store) migrate() error {
 		{"rotation_members", "start_time", "TEXT DEFAULT ''"}, {"rotation_members", "end_time", "TEXT DEFAULT ''"},
 		{"rotation_members", "start_day", "INTEGER DEFAULT 0"}, {"rotation_members", "end_day", "INTEGER DEFAULT 0"},
 		{"rotation_members", "off_action", "TEXT DEFAULT 'keep'"}, {"rotation_members", "member_enabled", "INTEGER DEFAULT 1"},
+		{"handoff_members", "slot_name", "TEXT DEFAULT ''"}, {"handoff_members", "hours", "REAL DEFAULT 0"},
+		{"handoff_members", "start_time", "TEXT DEFAULT ''"}, {"handoff_members", "end_time", "TEXT DEFAULT ''"},
+		{"handoff_members", "start_day", "INTEGER DEFAULT 0"}, {"handoff_members", "end_day", "INTEGER DEFAULT 0"},
+		{"handoff_members", "off_action", "TEXT DEFAULT 'keep'"}, {"handoff_members", "member_enabled", "INTEGER DEFAULT 1"},
 		{"sessions", "ip", "TEXT DEFAULT ''"}, {"sessions", "user_agent", "TEXT DEFAULT ''"},
+		{"passkey_credentials", "name", "TEXT DEFAULT ''"},
+		{"spot_templates", "fallback_instance_types", "TEXT DEFAULT ''"},
 	} {
 		if err := ensureColumn(s.DB, spec.table, spec.column, spec.definition); err != nil {
 			return err
@@ -1437,6 +1443,9 @@ func (s *Store) UpdateScheduleExecutionState(id int64, action, date string) erro
 
 func (s *Store) SetGroupScheduleBlocked(groupKey string, blocked bool) error {
 	_, err := s.DB.Exec(`UPDATE accounts SET schedule_blocked_by_traffic=? WHERE group_key=?`, boolInt(blocked), groupKey)
+	if err == nil && !blocked {
+		_ = s.ClearGroupTrafficStops(groupKey)
+	}
 	return err
 }
 
@@ -1451,13 +1460,13 @@ func (s *Store) ApplyGroupSettings(group app.AccountGroup) error {
 		group.StartTime, group.StopTime, group.ScheduleWeekdays, group.StartCron, group.StopCron,
 		group.Remark, group.SiteType, group.GroupKey, group.GroupKey, group.AccessKeyID, group.RegionID,
 	}
-	query := `UPDATE accounts SET access_key_id=?,region_id=?,max_traffic=?,schedule_enabled=?,schedule_mode=?,schedule_start_enabled=?,schedule_stop_enabled=?,start_time=?,stop_time=?,schedule_weekdays=?,start_cron=?,stop_cron=?,remark=?,site_type=?,group_key=? WHERE group_key=? OR (group_key='' AND access_key_id=? AND region_id=?)`
+	query := `UPDATE accounts SET access_key_id=?,region_id=CASE WHEN COALESCE(region_id,'')='' THEN ? ELSE region_id END,max_traffic=?,schedule_enabled=?,schedule_mode=?,schedule_start_enabled=?,schedule_stop_enabled=?,start_time=?,stop_time=?,schedule_weekdays=?,start_cron=?,stop_cron=?,remark=?,site_type=?,group_key=? WHERE group_key=? OR (group_key='' AND access_key_id=? AND region_id=?)`
 	if strings.TrimSpace(group.AccessKeySecret) != "" && group.AccessKeySecret != "********" {
 		sealed, err := s.Seal(group.AccessKeySecret)
 		if err != nil {
 			return err
 		}
-		query = `UPDATE accounts SET access_key_id=?,access_key_secret=?,region_id=?,max_traffic=?,schedule_enabled=?,schedule_mode=?,schedule_start_enabled=?,schedule_stop_enabled=?,start_time=?,stop_time=?,schedule_weekdays=?,start_cron=?,stop_cron=?,remark=?,site_type=?,group_key=? WHERE group_key=? OR (group_key='' AND access_key_id=? AND region_id=?)`
+		query = `UPDATE accounts SET access_key_id=?,access_key_secret=?,region_id=CASE WHEN COALESCE(region_id,'')='' THEN ? ELSE region_id END,max_traffic=?,schedule_enabled=?,schedule_mode=?,schedule_start_enabled=?,schedule_stop_enabled=?,start_time=?,stop_time=?,schedule_weekdays=?,start_cron=?,stop_cron=?,remark=?,site_type=?,group_key=? WHERE group_key=? OR (group_key='' AND access_key_id=? AND region_id=?)`
 		args = append([]any{group.AccessKeyID, sealed}, args[1:]...)
 	}
 	_, err := s.DB.Exec(query, args...)
@@ -1635,9 +1644,7 @@ func (s *Store) LoadGroups() ([]app.AccountGroup, error) {
 			groups[i].GroupKey = groups[i].AccessKeyID + "|" + groups[i].RegionID
 		}
 		groups[i].Owner = s.Owner(groups[i].AccessKeyID)
-		if groups[i].SiteType == "" {
-			groups[i].SiteType = "international"
-		}
+		groups[i].SiteType = app.NormalizeSiteType(groups[i].SiteType)
 		if groups[i].MaxTraffic <= 0 {
 			groups[i].MaxTraffic = 200
 		}
@@ -1914,7 +1921,7 @@ func (s *Store) AccountHistory(accountID int64) (map[string]any, error) {
 		if err := rows.Scan(&traffic, &recorded); err != nil {
 			return nil, err
 		}
-		t := time.Unix(recorded, 0)
+		t := app.BillingNow(time.Unix(recorded, 0))
 		hourly = append(hourly, map[string]any{"time": t.Format("15:04"), "full_time": t.Format("2006-01-02 15:04"), "value": traffic})
 	}
 	result["history_24h"] = hourly
@@ -1930,7 +1937,7 @@ func (s *Store) AccountHistory(accountID int64) (map[string]any, error) {
 		if err := rows.Scan(&traffic, &recorded); err != nil {
 			return nil, err
 		}
-		daily = append(daily, map[string]any{"date": time.Unix(recorded, 0).Format("2006-01-02"), "value": traffic})
+		daily = append(daily, map[string]any{"date": app.BillingNow(time.Unix(recorded, 0)).Format("2006-01-02"), "value": traffic})
 	}
 	result["history_30d"] = daily
 	return result, rows.Err()
@@ -1965,20 +1972,25 @@ func (s *Store) SetBillingCache(accountID int64, cacheType, cycle string, data m
 }
 
 func (s *Store) GetSharedBillingCache(scopeKey, cacheType, cycle string, maxAge time.Duration) (map[string]any, bool) {
+	data, _, ok := s.GetSharedBillingCacheWithMeta(scopeKey, cacheType, cycle, maxAge)
+	return data, ok
+}
+
+func (s *Store) GetSharedBillingCacheWithMeta(scopeKey, cacheType, cycle string, maxAge time.Duration) (map[string]any, int64, bool) {
 	var raw string
 	var updated int64
 	err := s.DB.QueryRow(`SELECT data,updated_at FROM shared_billing_cache WHERE scope_key=? AND cache_type=? AND billing_cycle=?`, scopeKey, cacheType, cycle).Scan(&raw, &updated)
 	if err != nil || time.Now().Unix()-updated > int64(maxAge.Seconds()) {
-		return nil, false
+		return nil, 0, false
 	}
 	var data map[string]any
 	if json.Unmarshal([]byte(raw), &data) != nil {
-		return nil, false
+		return nil, 0, false
 	}
 	if errorMessage, ok := data["error"].(string); ok && strings.TrimSpace(errorMessage) != "" {
-		return nil, false
+		return nil, updated, false
 	}
-	return data, true
+	return data, updated, true
 }
 
 func (s *Store) SetSharedBillingCache(scopeKey, cacheType, cycle string, data map[string]any) error {
@@ -1992,6 +2004,15 @@ func (s *Store) SetSharedBillingCache(scopeKey, cacheType, cycle string, data ma
 
 func (s *Store) SetSoftBreaker(id int64, state, meta string) error {
 	_, err := s.DB.Exec(`UPDATE accounts SET soft_breaker_state=?,soft_breaker_meta=? WHERE id=?`, state, meta, id)
+	return err
+}
+
+func (s *Store) RestoreAccountEIP(id int64, allocationID, ipAddress string, managed bool) error {
+	if ipAddress != "" {
+		_, err := s.DB.Exec(`UPDATE accounts SET public_ip_mode='eip',eip_allocation_id=?,eip_address=?,eip_managed=?,public_ip=? WHERE id=?`, allocationID, ipAddress, boolInt(managed), ipAddress, id)
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE accounts SET public_ip_mode='eip',eip_allocation_id=?,eip_managed=? WHERE id=?`, allocationID, boolInt(managed), id)
 	return err
 }
 

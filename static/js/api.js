@@ -63,10 +63,12 @@
   };
 
   const postJSON = async (action, payload = {}, options = {}) => {
-    const res = await request(`index.php?action=${encodeURIComponent(action)}`, {
+    const { params, ...fetchOpts } = options || {};
+    const qs = new URLSearchParams({ action, ...(params || {}) });
+    const res = await request(`index.php?${qs.toString()}`, {
       method: 'POST',
       body: JSON.stringify(payload),
-      ...options
+      ...fetchOpts
     });
     const data = await res.json().catch(() => {throw new Error('响应异常，请刷新后核对操作结果')});
     if (!res.ok) {
@@ -90,7 +92,7 @@
 
   const buildSettingsSnapshot = (cfg) => {
     if (!cfg || typeof cfg !== 'object') return '{}';
-    const { Accounts, ...rest } = cfg;
+    const { Accounts, passkey_count, ...rest } = cfg;
     return JSON.stringify(rest);
   };
 
@@ -152,7 +154,8 @@
       await fetchConfig?.();
       if (config.value) {
         const canonicalAccounts = config.value.Accounts;
-        config.value = { ...savedSettings, Accounts: canonicalAccounts };
+        const canonicalPasskeyCount = config.value.passkey_count;
+        config.value = { ...savedSettings, Accounts: canonicalAccounts, passkey_count: canonicalPasskeyCount };
         configBaseline.value = prevBaseline;
       }
       await fetchStatusData?.();

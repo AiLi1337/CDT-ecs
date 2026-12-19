@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/clawpai/CDT-ecs/internal/app"
@@ -74,7 +75,7 @@ func sanitizeBackupSnapshot(snapshotPath string) error {
 }
 
 func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, data map[string]any) {
-	password := stringValue(data["password"])
+	password, _ := data["password"].(string)
 	if err := validateBackupPassword(password); err != nil {
 		s.error(w, http.StatusBadRequest, err.Error())
 		return
@@ -178,6 +179,13 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(tmpDir)
 	restored, err := extractBackup(encrypted, password, tmpDir)
+	if err != nil {
+		if trimmed := strings.TrimSpace(password); trimmed != password && validateBackupPassword(trimmed) == nil {
+			if fallbackRestored, fbErr := extractBackup(encrypted, trimmed, tmpDir); fbErr == nil {
+				restored, err = fallbackRestored, nil
+			}
+		}
+	}
 	if err != nil {
 		s.error(w, http.StatusBadRequest, "备份校验失败: "+err.Error())
 		return

@@ -77,3 +77,16 @@ test('all static stickers referenced in template.html are registered in stickers
     );
   }
 });
+
+test('rotation UI displays account pool remaining traffic and DDNS configuration guidance', () => {
+  const root = path.resolve(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'template.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(root, 'static/js/app.js'), 'utf8');
+
+  assert.ok(html.includes('账号剩余'), 'rotation member card should display account remaining traffic');
+  assert.ok(html.includes('m.poolRemaining'), 'rotation member card should bind poolRemaining');
+  assert.ok(html.includes('m.poolTrafficUsed'), 'rotation member card should bind poolTrafficUsed');
+  assert.ok(html.includes('去配置 DNS 凭据'), 'rotation modal should guide user to configure DNS credentials when missing');
+  assert.ok(appJs.includes('ddnsConfigured'), 'app.js should expose ddnsConfigured helper');
+  assert.ok(appJs.includes('goConfigureDDNS'), 'app.js should expose goConfigureDDNS helper');
+});

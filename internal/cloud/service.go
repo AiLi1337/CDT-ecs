@@ -100,6 +100,24 @@ type BillingClient interface {
 	GetBillOverview(context.Context, string, string) (float64, string, error)
 }
 
+type BillOverviewSummary struct {
+	Currency          string             `json:"currency"`
+	PretaxGrossAmount float64            `json:"pretaxGrossAmount"`
+	InvoiceDiscount   float64            `json:"invoiceDiscount"`
+	DeductedByCoupons float64            `json:"deductedByCoupons"`
+	RoundDownDiscount float64            `json:"roundDownDiscount"`
+	PretaxAmount      float64            `json:"pretaxAmount"`
+	AfterTaxAmount    float64            `json:"afterTaxAmount"`
+	PaymentAmount     float64            `json:"paymentAmount"`
+	OutstandingAmount float64            `json:"outstandingAmount"`
+	ByProduct         map[string]float64 `json:"byProduct,omitempty"`
+	FetchedAt         int64              `json:"fetchedAt"`
+}
+
+type BillOverviewSummaryClient interface {
+	GetBillOverviewSummary(context.Context, string, string) (*BillOverviewSummary, error)
+}
+
 type BillingDetail struct {
 	CostType          string           `json:"cost_type,omitempty"`
 	ResourceType      string           `json:"resource_type,omitempty"`
@@ -278,7 +296,7 @@ func (s *Service) vpcClient(region string) (*RPCClient, error) {
 
 func (s *Service) WithSite(siteType string) *Service {
 	copyService := *s
-	if siteType == "international" && s.BSS != nil {
+	if app.NormalizeSiteType(siteType) == "international" && s.BSS != nil {
 		ep := "https://business.ap-southeast-1.aliyuncs.com/"
 		copyService.BSS = &RPCClient{
 			HTTPClient:      s.BSS.HTTPClient,
@@ -1082,7 +1100,7 @@ func (s *Service) getPagedBillingDetails(ctx context.Context, siteType, action s
 }
 
 func billingCurrency(siteType string) string {
-	if siteType == "international" {
+	if app.NormalizeSiteType(siteType) == "international" {
 		return "USD"
 	}
 	return "CNY"
@@ -1200,20 +1218,28 @@ func (s *Service) GetAccountBalance(ctx context.Context, siteType string) (float
 }
 
 func (s *Service) GetBillOverview(ctx context.Context, siteType, billingCycle string) (float64, string, error) {
-	bss := s.WithSite(siteType).BSS
-	result, err := bss.Call(ctx, "QueryBillOverview", map[string]string{"BillingCycle": billingCycle})
+	summary, err := s.GetBillOverviewSummary(ctx, siteType, billingCycle)
 	if err != nil {
 		return 0, "", err
 	}
-	return billOverviewTotal(result, siteType)
+	return summary.PretaxAmount, summary.Currency, nil
 }
 
-// QueryBillOverview supplies Currency alongside PretaxAmount on each line.
-// A balance or a payment currency need not be the bill's currency.
-func billOverviewTotal(result map[string]any, siteType string) (float64, string, error) {
+func (s *Service) GetBillOverviewSummary(ctx context.Context, siteType, billingCycle string) (*BillOverviewSummary, error) {
+	bss := s.WithSite(siteType).BSS
+	result, err := bss.Call(ctx, "QueryBillOverview", map[string]string{"BillingCycle": billingCycle})
+	if err != nil {
+		return nil, err
+	}
+	return billOverviewSummary(result, siteType)
+}
+
+// QueryBillOverview supplies Currency alongside PretaxAmount, RoundDownDiscount,
+// OutstandingAmount, coupons and product breakdown on each line.
+func billOverviewSummary(result map[string]any, siteType string) (*BillOverviewSummary, error) {
 	data, ok := result["Data"].(map[string]any)
 	if !ok {
-		return 0, "", fmt.Errorf("账单缺少数据")
+		return nil, fmt.Errorf("账单缺少数据")
 	}
 	currency := strings.ToUpper(strings.TrimSpace(stringValue(data["Currency"])))
 	items := mapsAt(result, "Data.Items.Item")
@@ -1226,7 +1252,7 @@ func billOverviewTotal(result map[string]any, siteType string) (float64, string,
 			continue
 		}
 		if currency != "" && code != currency {
-			return 0, "", fmt.Errorf("账单包含不同币种，无法直接合计")
+			return nil, fmt.Errorf("账单包含不同币种，无法直接合计")
 		}
 		currency = code
 	}
@@ -1240,33 +1266,83 @@ func billOverviewTotal(result map[string]any, siteType string) (float64, string,
 		}
 		return n, nil
 	}
+	optAmount := func(raw any) float64 {
+		if raw == nil {
+			return 0
+		}
+		n, err := amount(raw)
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	summary := &BillOverviewSummary{
+		Currency:  currency,
+		ByProduct: map[string]float64{},
+		FetchedAt: time.Now().Unix(),
+	}
 	for _, k := range []string{"TotalCost", "TotalAmount"} {
 		if data[k] != nil {
 			n, err := amount(data[k])
-			return n, currency, err
+			if err != nil {
+				return nil, err
+			}
+			summary.PretaxAmount = n
+			summary.AfterTaxAmount = n
+			summary.OutstandingAmount = optAmount(data["OutstandingAmount"])
+			summary.RoundDownDiscount = optAmount(data["RoundDownDiscount"])
+			return summary, nil
 		}
 	}
 	if len(items) == 0 {
 		// Empty successful lists are distinct from a malformed response.
 		if list, ok := data["Items"].([]any); ok && len(list) == 0 {
-			return 0, currency, nil
+			return summary, nil
 		}
 		if container, ok := data["Items"].(map[string]any); ok {
 			if list, ok := container["Item"].([]any); ok && len(list) == 0 {
-				return 0, currency, nil
+				return summary, nil
 			}
 		}
-		return 0, "", fmt.Errorf("账单未返回金额")
+		return nil, fmt.Errorf("账单未返回金额")
 	}
-	var total float64
 	for _, item := range items {
-		n, err := amount(item["PretaxAmount"])
+		pretax, err := amount(item["PretaxAmount"])
 		if err != nil {
-			return 0, "", err
+			return nil, err
 		}
-		total += n
+		summary.PretaxAmount += pretax
+		summary.PretaxGrossAmount += optAmount(item["PretaxGrossAmount"])
+		summary.InvoiceDiscount += optAmount(item["InvoiceDiscount"])
+		summary.DeductedByCoupons += optAmount(item["DeductedByCoupons"]) + optAmount(item["DeductedByCashCoupons"]) + optAmount(item["DeductedByPrepaidCard"])
+		summary.RoundDownDiscount += optAmount(item["RoundDownDiscount"])
+		if item["AfterTaxAmount"] != nil {
+			summary.AfterTaxAmount += optAmount(item["AfterTaxAmount"])
+		} else {
+			summary.AfterTaxAmount += pretax
+		}
+		summary.PaymentAmount += optAmount(item["PaymentAmount"])
+		summary.OutstandingAmount += optAmount(item["OutstandingAmount"])
+
+		cat := BillingDetail{
+			ProductCode:   stringValue(item["ProductCode"]),
+			ProductName:   stringValue(item["ProductName"]),
+			ProductDetail: stringValue(item["ProductDetail"]),
+			Amount:        pretax,
+		}.Category()
+		if pretax != 0 {
+			summary.ByProduct[cat] += pretax
+		}
 	}
-	return total, currency, nil
+	return summary, nil
+}
+
+func billOverviewTotal(result map[string]any, siteType string) (float64, string, error) {
+	summary, err := billOverviewSummary(result, siteType)
+	if err != nil {
+		return 0, "", err
+	}
+	return summary.PretaxAmount, summary.Currency, nil
 }
 
 // Sum each (start,end] bucket once. Maximum and Minimum are not average
@@ -1326,7 +1402,7 @@ func (s *Service) CurrentMonthTraffic(ctx context.Context, instanceID, publicIP 
 	if boundary > monthStart {
 		var err error
 		total, last, count, _, err = s.trafficWindow(ctx, instanceID, publicIP, monthStart, boundary, 3600, "1440")
-		if err != nil {
+		if err != nil && !IsMetricNoDataError(err) {
 			return 0, 0, 0, err
 		}
 	}

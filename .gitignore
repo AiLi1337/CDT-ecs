@@ -24,7 +24,11 @@ test_deploy/
 *.sqlite*
 monitor.db
 *.db
+*.db*
 *.ecsbkp
 *.bak
 *.bak.*
+*.pem
+*.key
 .secret*
+/ecs-controller

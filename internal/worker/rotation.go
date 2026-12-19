@@ -127,6 +127,7 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 	offActionByAcc := make(map[int64]string, len(rg.Members))
 	eligible := make([]app.Account, 0, len(rg.Members))
 	allMembers := make([]app.Account, 0, len(rg.Members))
+	poolSnapByAcc := make(map[int64]balanceTrafficSnapshot, len(rg.Members))
 	for _, m := range rg.Members {
 		if m.Disabled {
 			continue
@@ -153,18 +154,33 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 		if w.Store.Observation(a.ID).Reclaim && w.Store.GetSetting("spot_notice", "0") == "1" && w.Store.GetSetting("spot_failover", "0") == "1" {
 			continue
 		}
+		snap := balanceTrafficSnapshot{
+			used:      a.TrafficUsed,
+			limit:     a.MaxTraffic,
+			remaining: max(0, a.MaxTraffic-a.TrafficUsed),
+			available: a.MaxTraffic > 0,
+		}
 		if !w.Store.Fixed(a.ID) {
 			limit := w.Store.PoolLimit(a)
 			if limit > 0 {
 				a.MaxTraffic = limit
 			}
-			if pool, source, ok := w.protectionTrafficAt(ctx, nil, a, a.TrafficUsed, a.TrafficAPIStatus != "error" && a.TrafficAPIStatus != "fallback_cdt" && a.TrafficAPIStatus != "unknown", now); ok && pool >= a.MaxTraffic*threshold/100 && a.MaxTraffic > 0 {
+			cmsOK := a.TrafficAPIStatus != "error" && a.TrafficAPIStatus != "fallback_cdt" && a.TrafficAPIStatus != "unknown"
+			pool, source, ok := w.protectionTrafficAt(ctx, w.clientForAccount(a), a, a.TrafficUsed, cmsOK, now)
+			snap = balanceTrafficSnapshot{
+				used:      pool,
+				limit:     a.MaxTraffic,
+				remaining: max(0, a.MaxTraffic-pool),
+				available: ok && a.MaxTraffic > 0,
+			}
+			if ok && pool >= a.MaxTraffic*threshold/100 && a.MaxTraffic > 0 {
 				if !sim && !a.ScheduleBlockedByTraffic && a.SoftBreakerState == "" && !w.confirm(ctx, a, w.clientForAccount(a), pool, a.MaxTraffic*threshold/100, source, now) {
 					return "用量待复核，保持原调度", nil
 				}
 				continue
 			}
 		}
+		poolSnapByAcc[a.ID] = snap
 		overQuota := a.ScheduleBlockedByTraffic || a.SoftBreakerState != "" || (!w.Store.Fixed(a.ID) && a.MaxTraffic > 0 && (a.TrafficUsed/a.MaxTraffic*100) >= threshold)
 		if !overQuota && !a.ProtectionSuspended && a.HealthStatus != "error" && (a.InstanceStatus == "Running" || a.InstanceStatus == "Stopped" || a.InstanceStatus == "Starting") {
 			eligible = append(eligible, a)
@@ -259,6 +275,20 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 		return note, nil
 	}
 
+	preHealthEligible := eligible
+	healthFailedID := w.healthFailedAccountID(rg.ID, now)
+	if healthFailedID > 0 && len(eligible) > 1 {
+		filtered := make([]app.Account, 0, len(eligible))
+		for _, a := range eligible {
+			if a.ID != healthFailedID {
+				filtered = append(filtered, a)
+			}
+		}
+		if len(filtered) > 0 {
+			eligible = filtered
+		}
+	}
+
 	// Pick target active member based on mode.
 	currentIdx := -1
 	for i, a := range eligible {
@@ -269,6 +299,7 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 	}
 	target := eligible[0]
 	switchReason := ""
+	noChangeNote := ""
 
 	switch rg.Mode {
 	case "shift":
@@ -358,18 +389,19 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 		slotKey = fmt.Sprintf("bal:%s", app.BillingNow(now).Format("2006-01-02"))
 		stalled := w.loadStallState(rg.ID, slotKey).StalledIDs
 
-		ranked := sortEligibleByLeastTraffic(eligible)
-		lowest := ranked[0]
+		ranked := sortEligibleByMostRemaining(eligible, poolSnapByAcc)
+		best := ranked[0]
 		for _, cand := range ranked {
 			if !stalled[cand.ID] {
-				lowest = cand
+				best = cand
 				break
 			}
 		}
+		bestSnap := poolSnapByAcc[best.ID]
 
 		if currentIdx < 0 {
-			target = lowest
-			switchReason = "流量均衡选定低用量实例 " + accountLabel(target)
+			target = best
+			switchReason = fmt.Sprintf("流量均衡选定账号剩余流量最多实例 %s（剩余 %.2f / %.2f GB）", accountLabel(target), bestSnap.remaining, bestSnap.limit)
 			if bucketStart > 0 {
 				_ = w.Store.SetSetting(balEvalKey(rg.ID), fmt.Sprint(bucketStart))
 			}
@@ -378,15 +410,23 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 			switchReason = "手动切换均衡目标至 " + accountLabel(target)
 		} else if forceBalance {
 			cur := eligible[currentIdx]
-			target = lowest
-			if target.ID != cur.ID {
-				switchReason = fmt.Sprintf("立即均衡：切换至最低用量实例 %s（差值 %.2f GB）", accountLabel(target), cur.TrafficUsed-target.TrafficUsed)
+			curSnap := poolSnapByAcc[cur.ID]
+			diff := bestSnap.remaining - curSnap.remaining
+			if best.ID != cur.ID && bestSnap.available && (diff > 1e-6 || !curSnap.available || stalled[cur.ID]) {
+				target = best
+				switchReason = fmt.Sprintf("立即均衡：切换至账号剩余流量最多实例 %s（剩余 %.2f GB，领先 %.2f GB）", accountLabel(target), bestSnap.remaining, max(0, diff))
+			} else {
+				target = cur
+				if curSnap.available {
+					noChangeNote = fmt.Sprintf("当前值班实例已是账号剩余流量最多节点: %s（剩余 %.2f / %.2f GB）", accountLabel(cur), curSnap.remaining, curSnap.limit)
+				}
 			}
 			if bucketStart > 0 {
 				_ = w.Store.SetSetting(balEvalKey(rg.ID), fmt.Sprint(bucketStart))
 			}
 		} else {
 			cur := eligible[currentIdx]
+			curSnap := poolSnapByAcc[cur.ID]
 			shouldEval := true
 			if evalHours > 0 && !stalled[cur.ID] {
 				lastBucket := int64(numberValue(w.Store.GetSetting(balEvalKey(rg.ID), "0")))
@@ -400,11 +440,170 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 				if bucketStart > 0 {
 					_ = w.Store.SetSetting(balEvalKey(rg.ID), fmt.Sprint(bucketStart))
 				}
-				if lowest.ID != cur.ID && cur.TrafficUsed-lowest.TrafficUsed >= rg.BalanceDiffGB {
-					target = lowest
-					switchReason = fmt.Sprintf("流量差值达到 %.2f GB（≥%.2f GB），自动均衡切换至 %s", cur.TrafficUsed-lowest.TrafficUsed, rg.BalanceDiffGB, accountLabel(target))
+				diff := bestSnap.remaining - curSnap.remaining
+				if best.ID != cur.ID && bestSnap.available && ((curSnap.available && diff >= rg.BalanceDiffGB) || !curSnap.available || stalled[cur.ID]) {
+					target = best
+					if stalled[cur.ID] && diff < rg.BalanceDiffGB {
+						switchReason = fmt.Sprintf("当班实例异常，自动切换至 %s（账号剩余 %.2f / %.2f GB）", accountLabel(target), bestSnap.remaining, bestSnap.limit)
+					} else {
+						switchReason = fmt.Sprintf("账号剩余流量差值达到 %.2f GB（≥%.2f GB），自动均衡切换至 %s（剩余 %.2f / %.2f GB）", max(0, diff), rg.BalanceDiffGB, accountLabel(target), bestSnap.remaining, bestSnap.limit)
+					}
 				} else {
 					target = cur
+				}
+			}
+		}
+
+	case "budget":
+		evalHours := rg.EvalIntervalHours
+		if evalHours == 0 {
+			evalHours = rg.Plan.EvalIntervalHours
+		}
+		bucketStart, nEval := balanceGridWindow(now, evalHours)
+		nextEvalAt = nEval
+		slotKey = fmt.Sprintf("bud:%s", app.BillingNow(now).Format("2006-01-02"))
+		stalled := w.loadStallState(rg.ID, slotKey).StalledIDs
+
+		budgetSnaps := w.collectBudgetSnapshots(ctx, rg, preHealthEligible, allMembers, now, forceBalance)
+		targetCurr := w.budgetTargetCurrency(rg, allMembers)
+		limit := rg.Plan.BudgetLimit
+
+		anyAvailable := false
+		allConfirmedExhausted := len(preHealthEligible) > 0
+		for _, a := range preHealthEligible {
+			if !budgetSnaps[a.ID].exhausted {
+				allConfirmedExhausted = false
+			}
+		}
+		nonExhausted := make([]app.Account, 0, len(eligible))
+		for _, a := range eligible {
+			sn := budgetSnaps[a.ID]
+			if sn.available {
+				anyAvailable = true
+				if !sn.exhausted && !stalled[a.ID] {
+					nonExhausted = append(nonExhausted, a)
+				}
+			}
+		}
+
+		if !anyAvailable && !forceNext {
+			// Fail-Safe: never blindly switch or restart exhausted/idle nodes when billing data is unavailable.
+			if allConfirmedExhausted || rg.Phase == "budget_exhausted" {
+				return "账单数据暂不可用且当月成员已达额，保持省钱停机保护", nil
+			}
+			if currentIdx >= 0 {
+				return "账单数据待确认（请检查费用中心与 BSS 权限），保留当前值班节点 " + accountLabel(eligible[currentIdx]), nil
+			}
+			return "账单数据待确认（请检查费用中心与 BSS 权限），暂不自动开机或切换", nil
+		} else if len(nonExhausted) == 0 && !forceNext {
+			// Only enter all-exhausted shutdown when EVERY eligible member is genuinely confirmed exhausted;
+			// partial BSS outage, temporary start stall, or a health-failed node with remaining budget must fail-safe.
+			if !allConfirmedExhausted {
+				if currentIdx >= 0 && !budgetSnaps[eligible[currentIdx].ID].exhausted {
+					return "值班节点账单待确认（部分账号暂未取得账单），保持当前服务不误停: " + accountLabel(eligible[currentIdx]), nil
+				}
+				return "部分非达额候选节点账单暂不可用、探活异常或启动暂缓，保持现状不误触发全组达额停机", nil
+			}
+			if msg, handled, err := w.handleAllBudgetExhausted(ctx, rg, allMembers, budgetSnaps, now, shutdownMode, sim); handled {
+				return msg, err
+			}
+			// keep_lowest policy: pick lowest-cost healthy member and alert periodically.
+			ranked := sortEligibleByLowestCost(eligible, budgetSnaps)
+			target = ranked[0]
+			sn := budgetSnaps[target.ID]
+			if target.ID != rg.ActiveAccountID {
+				switchReason = fmt.Sprintf("全组成员均已达月费红线（%.2f %s），按保业务策略切换至消费最低节点 %s（%.3f %s）", limit, targetCurr, accountLabel(target), sn.effective, targetCurr)
+			} else {
+				noChangeNote = fmt.Sprintf("全组成员均已达红线，保业务模式继续维持最低消费节点 %s（%.3f %s）", accountLabel(target), sn.effective, targetCurr)
+			}
+			if !sim && w.Store.AlertOnce(fmt.Sprintf("budget_keep_lowest_%d_%s", rg.ID, app.BillingNow(now).Format("2006-01")), 12*3600, now) {
+				w.dispatchEvent(ctx, notify.Event{
+					Title:   "月费预算全员超限提醒",
+					Summary: fmt.Sprintf("编排组 %s 全员已达 %.2f %s 红线（保业务模式运行中）", rg.Name, limit, targetCurr),
+					Text:    fmt.Sprintf("【ECS 控制台】预算接力全员超限\n编排组: %s\n当前维持最低消费节点: %s（约 %.3f %s / 红线 %.2f %s）\n请考虑新增接力账号或调高红线。\n时间: %s", rg.Name, accountLabel(target), sn.effective, targetCurr, limit, targetCurr, app.BillingNow(now).Format("2006-01-02 15:04:05")),
+				})
+			}
+		} else {
+			ranked := sortEligibleByLowestCost(nonExhausted, budgetSnaps)
+			if len(ranked) == 0 {
+				ranked = sortEligibleByLowestCost(eligible, budgetSnaps)
+			}
+			best := ranked[0]
+			bestSnap := budgetSnaps[best.ID]
+			strategy := strings.ToLower(strings.TrimSpace(rg.Plan.BudgetStrategy))
+			if strategy == "" {
+				strategy = "relay"
+			}
+
+			if forceNext && currentIdx >= 0 {
+				// Pick next non-exhausted member if available, otherwise cycle eligible.
+				picked := eligible[(currentIdx+1)%len(eligible)]
+				for step := 1; step <= len(eligible); step++ {
+					cand := eligible[(currentIdx+step)%len(eligible)]
+					if sn := budgetSnaps[cand.ID]; !sn.exhausted {
+						picked = cand
+						break
+					}
+				}
+				target = picked
+				ps := budgetSnaps[target.ID]
+				switchReason = fmt.Sprintf("手动切换预算接力节点至 %s（本月 %.3f %s / 红线 %.2f %s）", accountLabel(target), ps.effective, targetCurr, limit, targetCurr)
+			} else if currentIdx < 0 {
+				target = best
+				switchReason = fmt.Sprintf("预算接力选定本月消费最低节点 %s（%.3f / %.2f %s）", accountLabel(target), bestSnap.effective, limit, targetCurr)
+				if bucketStart > 0 {
+					_ = w.Store.SetSetting(budgetEvalKey(rg.ID), fmt.Sprint(bucketStart))
+				}
+			} else {
+				cur := eligible[currentIdx]
+				curSnap := budgetSnaps[cur.ID]
+				if curSnap.exhausted || stalled[cur.ID] {
+					target = best
+					unpostedHint := ""
+					if curSnap.unpostedEst > 0.0005 {
+						unpostedHint = fmt.Sprintf("，含估算在途 %.3f", curSnap.unpostedEst)
+					}
+					switchReason = fmt.Sprintf("值班账号 %s 消费已达 %.3f %s（红线 %.2f %s%s），平滑接力至最低消费节点 %s（%.3f %s）",
+						accountLabel(cur), curSnap.effective, targetCurr, limit, targetCurr, unpostedHint, accountLabel(best), bestSnap.effective, targetCurr)
+				} else if !curSnap.available {
+					target = cur
+					noChangeNote = fmt.Sprintf("值班节点 %s 账单暂未刷新，保持服务不误切", accountLabel(cur))
+				} else if strategy == "equalize" {
+					diffMin := rg.Plan.BudgetDiff
+					if diffMin <= 0 {
+						diffMin = 0.05
+					}
+					shouldEval := true
+					if !forceBalance && evalHours > 0 {
+						lastBucket := int64(numberValue(w.Store.GetSetting(budgetEvalKey(rg.ID), "0")))
+						if lastBucket >= bucketStart {
+							shouldEval = false
+						}
+					}
+					if !shouldEval {
+						target = cur
+					} else {
+						if bucketStart > 0 {
+							_ = w.Store.SetSetting(budgetEvalKey(rg.ID), fmt.Sprint(bucketStart))
+						}
+						gap := curSnap.effective - bestSnap.effective
+						if best.ID != cur.ID && bestSnap.available && gap >= diffMin {
+							target = best
+							switchReason = fmt.Sprintf("预算均摊：账单差值 %.3f %s（≥%.2f），切换至低消费节点 %s（%.3f %s）", gap, targetCurr, diffMin, accountLabel(best), bestSnap.effective, targetCurr)
+						} else {
+							target = cur
+							if forceBalance {
+								noChangeNote = fmt.Sprintf("当前值班节点 %s 消费（%.3f %s）与最低节点差值未达 %.2f %s，保持运行", accountLabel(cur), curSnap.effective, targetCurr, diffMin, targetCurr)
+							}
+						}
+					}
+				} else {
+					// relay strategy: stay on active node until it reaches budget limit.
+					target = cur
+					if forceBalance {
+						noChangeNote = fmt.Sprintf("预算评估通过：值班节点 %s 本月 %.3f / %.2f %s（距红线余 %.3f %s）",
+							accountLabel(cur), curSnap.effective, limit, targetCurr, max(0, limit-curSnap.effective), targetCurr)
+					}
 				}
 			}
 		}
@@ -557,7 +756,7 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 		if err := w.syncRotationDNS(ctx, rg, ips); err != nil {
 			return "", err
 		}
-	} else if targetIP != "" && w.ddnsProviderReady() {
+	} else if targetIP != "" && w.ddnsCanSyncExplicit() {
 		// Sync any explicit dns_records bound to this group.
 		ips := []string{targetIP}
 		if rg.DNSMode == "round_robin" {
@@ -578,13 +777,13 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 	}
 
 	// Never stop a standby reserved for an imminent shift.
-	// In balance mode, honor per-member OffAction ("stop" vs "keep" — "只停不拉").
-	if (rg.Mode == "shift" || rg.Mode == "runtime" || rg.Mode == "balance") && rg.DNSMode != "round_robin" {
+	// In balance/budget modes, honor per-member OffAction ("stop" vs "keep").
+	if (rg.Mode == "shift" || rg.Mode == "runtime" || rg.Mode == "balance" || rg.Mode == "budget") && rg.DNSMode != "round_robin" {
 		for _, member := range allMembers {
 			if member.ID == warmID || w.passive(member.ID, time.Now()) || member.ID == target.ID || member.InstanceStatus != "Running" {
 				continue
 			}
-			if rg.Mode == "balance" && offActionByAcc[member.ID] != "stop" {
+			if (rg.Mode == "balance" || rg.Mode == "budget") && offActionByAcc[member.ID] != "stop" {
 				continue
 			}
 			if client := w.clientForAccount(member); client != nil {
@@ -608,10 +807,6 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 		if err := w.Store.UpdateRotationActive(rg.ID, target.ID, switchReason, now); err != nil {
 			return "", err
 		}
-		if targetIP != "" && strings.TrimSpace(rg.DomainRecord) != "" && w.ddnsProviderReady() {
-			// Also sync any extra explicit dns_records bound to this group.
-			_ = w.SyncBoundDNSForGroup(ctx, rg, []string{targetIP}, true)
-		}
 		domainLabel := firstNonEmpty(strings.Join(rg.BoundDomains, ", "), rg.DomainRecord, "未绑定")
 		w.Store.AddLog("info", fmt.Sprintf("编排组 [%s] %s", rg.Name, switchReason))
 		w.dispatchEvent(ctx, notify.Event{
@@ -622,28 +817,42 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 		})
 		return switchReason, nil
 	}
+	if noChangeNote != "" {
+		return noChangeNote, nil
+	}
 	return "当前值班实例未变化: " + accountLabel(target), nil
 }
 
 func (w *Worker) syncRotationDNS(ctx context.Context, rg app.RotationGroup, ips []string) error {
-	if !w.ddnsEnabled() {
-		return fmt.Errorf("请先启用域名解析并配置凭据")
+	if !w.ddnsCanSyncExplicit() {
+		return fmt.Errorf("请先在「系统设置 -> 域名解析」中配置根域名与 DNS 服务商凭据")
 	}
-	if err := w.syncDNS(ctx, rg.DomainRecord, ips, rg.DNSProxied); err != nil {
+	var recs []app.DNSRecord
+	if w.Store != nil {
+		recs, _ = w.Store.ListDNSRecordsForTarget("group", rg.ID)
+	}
+	primaryTTL := 0
+	for _, r := range recs {
+		if strings.EqualFold(r.Record, rg.DomainRecord) {
+			primaryTTL = r.TTL
+			break
+		}
+	}
+	if err := w.syncDNSWithTTL(ctx, rg.DomainRecord, ips, rg.DNSProxied, primaryTTL); err != nil {
 		return err
 	}
-	if len(ips) > 0 && w.ddnsProviderReady() {
-		if recs, rErr := w.Store.ListDNSRecordsForTarget("group", rg.ID); rErr == nil && len(recs) > 0 {
-			now := time.Now().Unix()
-			joined := strings.Join(ips, ",")
-			for _, r := range recs {
-				if strings.EqualFold(r.Record, rg.DomainRecord) {
-					_ = w.Store.UpdateDNSRecordSync(r.ID, joined, "ok", "", now, r.LastIP != joined || r.LastAt == 0)
-					continue
-				}
-				if err := w.syncDNS(ctx, r.Record, ips, r.Proxied); err == nil {
-					_ = w.Store.UpdateDNSRecordSync(r.ID, joined, "ok", "", now, r.LastIP != joined || r.LastAt == 0)
-				}
+	if len(ips) > 0 && len(recs) > 0 && w.ddnsCanSyncExplicit() {
+		now := time.Now().Unix()
+		joined := strings.Join(ips, ",")
+		for _, r := range recs {
+			if strings.EqualFold(r.Record, rg.DomainRecord) {
+				_ = w.Store.UpdateDNSRecordSync(r.ID, joined, "ok", "", now, r.LastIP != joined || r.LastAt == 0)
+				continue
+			}
+			if err := w.syncDNSWithTTL(ctx, r.Record, ips, r.Proxied, r.TTL); err != nil {
+				_ = w.Store.UpdateDNSRecordSync(r.ID, "", "error", err.Error(), now, true)
+			} else {
+				_ = w.Store.UpdateDNSRecordSync(r.ID, joined, "ok", "", now, r.LastIP != joined || r.LastAt == 0)
 			}
 		}
 	}

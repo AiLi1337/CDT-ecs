@@ -21,6 +21,7 @@ func (w *Worker) runDailyTrafficSummary(ctx context.Context, now time.Time) {
 	if w.Store.GetSetting(dailyTrafficEnabledSetting, "0") != "1" {
 		return
 	}
+	now = app.BillingNow(now)
 	reportTime, err := time.ParseInLocation("15:04", w.Store.GetSetting(dailyTrafficTimeSetting, "00:00"), now.Location())
 	if err != nil {
 		w.Store.AddLog("warning", "每日流量摘要时间配置无效")
@@ -55,12 +56,15 @@ func (w *Worker) runDailyTrafficSummary(ctx context.Context, now time.Time) {
 }
 
 func hasConfiguredNotificationChannel(cfg notify.EventConfig) bool {
+	_, barkKey := notify.NormalizeBarkEndpoint(cfg.BarkServerURL, cfg.BarkDeviceKey)
 	return (cfg.EmailEnabled && cfg.Email != "" && cfg.SMTPHost != "") ||
 		(cfg.TelegramEnabled && cfg.TelegramToken != "" && cfg.TelegramChatID != "") ||
-		(cfg.WebhookEnabled && cfg.WebhookURL != "")
+		(cfg.WebhookEnabled && cfg.WebhookURL != "") ||
+		(cfg.BarkEnabled && barkKey != "")
 }
 
 func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (notify.Event, error) {
+	reportDay = app.BillingNow(reportDay)
 	accounts, err := w.Store.LoadAccounts(false)
 	if err != nil {
 		return notify.Event{}, err
@@ -157,17 +161,14 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 		}
 
 		if enableBilling {
-			scopeKey := group.AccessKeyID + "|" + group.SiteType
-			identity := group.Owner
-			if identity == "" {
-				identity = scopeKey
-			}
+			scopeKey := app.BillingScopeKey(group.AccessKeyID, group.SiteType)
+			identity := app.AccountBillingIdentity(group.Owner, group.AccessKeyID, group.SiteType)
 			if billed[identity] {
 				continue
 			}
 			billed[identity] = true
-			balStr, costStr := "--", "--"
-			currency := map[bool]string{true: "USD", false: "CNY"}[group.SiteType == "international"]
+			balStr, costStr, rdStr := "--", "--", ""
+			currency := map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(group.SiteType) == "international"]
 			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
 				balStr = fmt.Sprintf("%.2f", numberValue(cached["balance"]))
 				if c := stringValue(cached["currency"]); c != "" {
@@ -175,10 +176,13 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 				}
 			}
 			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 24*time.Hour); ok {
-				costStr = fmt.Sprintf("%.2f", numberValue(cached["monthly_cost"]))
+				costStr = fmt.Sprintf("%.3f", numberValue(cached["monthly_cost"]))
+				if rd := numberValue(cached["round_down_discount"]); rd != 0 {
+					rdStr = fmt.Sprintf("（官方抹零 %.4f）", rd)
+				}
 			}
 			if balStr != "--" || costStr != "--" {
-				billingLines = append(billingLines, fmt.Sprintf("- %s：余额 %s %s / 本月消费 %s %s", groupLabel(group), balStr, currency, costStr, currency))
+				billingLines = append(billingLines, fmt.Sprintf("- %s：余额 %s %s / 本月消费 %s %s%s", groupLabel(group), balStr, currency, costStr, currency, rdStr))
 			}
 		}
 	}

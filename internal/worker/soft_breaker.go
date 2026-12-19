@@ -16,6 +16,7 @@ type softBreakerPayload struct {
 	Kind            string `json:"kind"` // "eip_unbound" | "sg_blocked"
 	EIPAllocationID string `json:"eipAllocationId,omitempty"`
 	EIPAddress      string `json:"eipAddress,omitempty"`
+	EIPManaged      bool   `json:"eipManaged,omitempty"`
 	SecurityGroupID string `json:"securityGroupId,omitempty"`
 	TriggeredAt     int64  `json:"triggeredAt"`
 	Reason          string `json:"reason,omitempty"`
@@ -91,6 +92,7 @@ func (w *Worker) executeAction(ctx context.Context, client cloud.Client, account
 				Kind:            "eip_unbound",
 				EIPAllocationID: account.EIPAllocationID,
 				EIPAddress:      account.EIPAddress,
+				EIPManaged:      account.EIPManaged,
 				TriggeredAt:     now.Unix(),
 				Reason:          reason,
 			})
@@ -198,7 +200,8 @@ func (w *Worker) stopAtLimit(ctx context.Context, client cloud.Client, account *
 	account.ScheduleBlockedByTraffic = true
 	rpc, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := w.stopWithMode(rpc, client, account.RegionID, account.InstanceID, shutdownMode, forceStop); err != nil {
+	actualMode, err := w.stopInstancePreferred(rpc, client, account, shutdownMode, forceStop)
+	if err != nil {
 		advice := "请求结果不确定，正在复查云端状态"
 		if cloud.IsPermissionError(err) {
 			advice = "停机权限被拒绝，请立即检查 ecs:StopInstance 权限"
@@ -223,7 +226,7 @@ func (w *Worker) stopAtLimit(ctx context.Context, client cloud.Client, account *
 	if err := w.Store.SetInstanceStatus(account.ID, "Stopping"); err != nil {
 		w.Store.AddLog("error", "本地停机状态保存失败，继续复查停机")
 	}
-	modeNote := shutdownMode
+	modeNote := actualMode
 	if forceStop {
 		modeNote += "+强制停机"
 	}
@@ -256,6 +259,19 @@ func RecoverSoftBreaker(ctx context.Context, st *store.Store, client cloud.Clien
 				return fmt.Errorf("无法确认 EIP 已恢复: %w", err)
 			}
 		}
+		managed := account.EIPManaged || meta.EIPManaged
+		eipAddr := meta.EIPAddress
+		if eipAddr == "" {
+			eipAddr = account.EIPAddress
+		}
+		account.PublicIPMode = "eip"
+		account.EIPAllocationID = allocID
+		account.EIPManaged = managed
+		if eipAddr != "" {
+			account.EIPAddress = eipAddr
+			account.PublicIP = eipAddr
+		}
+		_ = st.RestoreAccountEIP(account.ID, allocID, eipAddr, managed)
 	case "sg_blocked":
 		sgID := meta.SecurityGroupID
 		if sgID == "" {

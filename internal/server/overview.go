@@ -43,6 +43,7 @@ func (s *Server) pools(groups []app.AccountGroup, accounts []app.Account, probes
 	byKey := map[string]*quotaPool{}
 	byGroup := map[string]*quotaPool{}
 	out := make([]*quotaPool, 0)
+	cdtTTL := max(5*time.Minute, min(30*time.Minute, time.Duration(s.Store.Interval()+60)*time.Second))
 	for _, g := range groups {
 		key := g.PoolID()
 		p := byKey[key]
@@ -59,7 +60,7 @@ func (s *Server) pools(groups []app.AccountGroup, accounts []app.Account, probes
 		}
 		p.Members = append(p.Members, g.GroupKey)
 		byGroup[g.GroupKey] = p
-		if c, ok := s.Store.GetSharedBillingCache(g.PoolID(), "cdt_traffic", month, 5*time.Minute); ok {
+		if c, ok := s.Store.GetSharedBillingCache(g.PoolID(), "cdt_traffic", month, cdtTTL); ok {
 			p.Confirmed = true
 			p.CDT = max(p.CDT, numberFloat(c["traffic"]))
 			p.Available = true

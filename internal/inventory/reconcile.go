@@ -146,14 +146,14 @@ func SyncGroup(ctx context.Context, st *store.Store, group app.AccountGroup, cli
 			}
 			if network, hasEIP := publicNetworks[instance.ID]; hasEIP {
 				a.EIPManaged = existing.EIPManaged && existing.EIPAllocationID == network.AllocationID
-			} else if !publicNetworkSynced {
+			} else if !publicNetworkSynced || existing.SoftBreakerState == "eip_unbound" || st.AccountHasCriticalEIPSwitch(existing.ID) {
 				a.EIPAllocationID, a.EIPAddress, a.EIPManaged = existing.EIPAllocationID, existing.EIPAddress, existing.EIPManaged
 				a.PublicIPMode = existing.PublicIPMode
 				if a.InternetBandwidth < 1 {
 					a.InternetBandwidth = existing.InternetBandwidth
 				}
 			}
-			if a.PublicIPMode == "eip" && a.EIPAddress != "" {
+			if a.PublicIPMode == "eip" && a.EIPAddress != "" && existing.SoftBreakerState != "eip_unbound" {
 				a.PublicIP = a.EIPAddress
 			}
 		}
