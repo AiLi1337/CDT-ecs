@@ -1,0 +1,510 @@
+<div align="center">
+
+<img src="image/hero-banner.jpg" alt="CDT-ECS Hero Banner" width="100%" />
+
+# CDT-ECS — Alibaba Cloud ECS & CDT Smart Traffic Guard & Multi-Node Orchestrator
+
+**Tri-Source Traffic Protection · Multi-Account Budget Relay & 4-Step Wizard · Orphan Cost Audit · Periodic Health Probes · 4-Step Lossless EIP Swap · 11 Studio Themes**
+
+<p>
+  <a href="README.MD">🇨🇳 简体中文</a> &nbsp;|&nbsp;
+  <b>🇺🇸 English</b> &nbsp;|&nbsp;
+  <a href="README.ja.md">🇯🇵 日本語</a>
+</p>
+
+[![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
+[![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
+[![Stack](https://img.shields.io/badge/Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?style=for-the-badge&logo=go&logoColor=white)](#full-feature-matrix)
+[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#4-11-independent-studio-themes)
+[![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=for-the-badge)](LICENSE)
+
+<p>
+  <a href="#live-screenshots--11-theme-studio">Screenshots</a> ·
+  <a href="#whats-new-in-v2">New Features</a> ·
+  <a href="#full-feature-matrix">Features</a> ·
+  <a href="#quick-deploy--upgrade">Quick Deploy</a> ·
+  <a href="#alibaba-cloud-ram-least-privilege-policies">RAM Policies</a> ·
+  <a href="#environment-variables">Env Vars</a> ·
+  <a href="#upstream-credits--open-source-attributions">Credits</a>
+</p>
+
+</div>
+
+---
+
+> ### Overview
+> **CDT-ECS** is a **single-container, zero-external-dependency, self-hosted operations console** purpose-built for Alibaba Cloud Pay-As-You-Go / Spot ECS instances and Cloud Data Transfer (CDT) free/tiered traffic pools.
+>
+> Powered by **pure static Go 1.26 (`CGO_ENABLED=0`) + embedded SQLite + Vue 3 + ECharts**, it runs with just tens of megabytes of RAM and stays **100% backward-compatible with existing SQLite volumes and legacy rotation configurations**. From protecting a single 200 GB free CDT quota to orchestrating multi-account International monthly budget relays, explicit multi-domain DNS bindings, 4-step lossless EIP swaps, and hidden cloud cost audits — everything runs inside one cohesive, multi-theme console.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🛡️ Tri-Source Traffic Guard &amp; $0.50 Budget Relay</h4>
+      Combines <b>CDT Official Ledger + CMS Hybrid Windows + 60s Pure POSIX Local Probes</b>. Adds multi-account monthly budget relay &amp; equalization with official <code>RoundDownDiscount</code> precision tracking to keep every account strictly under your spending threshold.
+    </td>
+    <td width="50%" valign="top">
+      <h4>✨ 4-Step Rotation Wizard &amp; Zero-Disruption Safety</h4>
+      Includes <b>4 turnkey scenario templates</b> with automatic BSS permission preflight, shared pool runway estimation, and stop-mode checks. The wizard always creates a brand-new group — <b>never modifying or overwriting existing rotation groups or DNS records</b>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🔍 Hidden Cloud Cost Audit &amp; Periodic Health Probes</h4>
+      One-click scan for idle unassociated EIPs, unattached disks, stale orphan snapshots, and stopped <code>KeepCharging</code> ECS instances with guarded cleanup; plus <b>TCP / HTTP / HTTPS</b> health probes with automatic failover.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🎨 11 Independent Studio Themes &amp; Ultra-Light Assets</h4>
+      Led by the default <b>Cozy Warm (Umaru)</b> theme, all 11 bespoke design languages × 22 light/dark modes pass WCAG AA+ contrast checks with distinct custom vector icon sets and lossless-metadata-stripped WebP assets totaling just <b>315.9 KB</b>.
+    </td>
+  </tr>
+</table>
+
+> **Open-Source Lineage & Attribution (Fork Notice)**
+> - **Original Foundation**: Traces back to **[`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor)** (the pioneering Alibaba Cloud CDT traffic monitor & ECS automation console on NodeSeek) — created by **Qingning / 青柠** (NodeSeek `@qning` / GitHub [`@wang4386`](https://github.com/wang4386)), with contributors [`@xiamiyu123`](https://github.com/xiamiyu123), [`@260yinpan`](https://github.com/260yinpan), [`@GGBondHere`](https://github.com/GGBondHere), [`@imengying`](https://github.com/imengying), and [`@kfqkfy`](https://github.com/kfqkfy).
+> - **Direct Fork Branch**: Forked directly from **`main` of [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller)** (evolved from `wang4386/CDT-Monitor`) — authored by [`@Kori1c`](https://github.com/Kori1c) and contributor [`@xixi-zhao`](https://github.com/xixi-zhao), preserving its single-binary Go + SQLite core, dual-source verification model, high-precision billing alignment, and one-click crystal-sand privacy masking.
+> - **Multi-Node Orchestration Integration**: Deeply integrates core innovations from **`main` of [`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management)** — authored by [`@BeacherZ`](https://github.com/BeacherZ) and contributor [`@PyGuy2`](https://github.com/PyGuy2) (4-step lossless EIP replacement with Shared Bandwidth Package re-enrollment, daily/monthly shift schedules with idle gap shutdown, single-node keep-alive windows, explicit multi-domain DNS bindings, pure POSIX probes, and standalone Bark notifications).
+> - **Consolidation & Security Hardening**: [`@clawpai`](https://github.com/clawpai) (see the full [Upstream Credits & Open-Source Attributions](#upstream-credits--open-source-attributions) table below). Sincere gratitude to all three upstream creators (**青柠 `@wang4386`**, **`@Kori1c`**, **`@BeacherZ`**) and every community contributor. This project remains open-source under the [MIT License](LICENSE).
+
+---
+
+## Live Screenshots & 11-Theme Studio
+
+> **Privacy Notice**: Every screenshot below was rendered locally using **RFC 5737 / RFC 2606 documentation addresses** (`203.0.113.x`, `198.51.100.x`, `example.com`) with all image metadata stripped. Zero real cloud credentials, IPs, or personal data are exposed.
+
+### 1. Default Featured Theme (Cozy Warm · Umaru) & 11-Theme Studio Gallery
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/01-dashboard-dark.png" alt="Default Theme: Cozy Warm Umaru Dark Command Deck" />
+      <br /><sub><b>Default Theme #1: Cozy Warm (Umaru · Dark)</b> · Independent pool guards, 24h/30d trends &amp; multi-currency summary</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/02-dashboard-masked-light.png" alt="Default Theme: Cozy Warm Umaru Light with Privacy Mask" />
+      <br /><sub><b>Default Theme #1: Cozy Warm (Umaru · Light + Privacy Mask)</b> · One-click crystal-sand mask hides all IPs, keys &amp; remarks</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="image/08-theme-studio-gallery.webp" alt="11-Theme Visual Studio Gallery" width="96%" />
+  <br /><sub><b>11-Theme Visual Studio Gallery</b> · Instant live switching across Cozy Warm (Umaru), Swiss Minimal, Orbital HUD, Pure Bauhaus, Liquid Glass, Aurora Prism, Cyber Neon, Atelier Gold, Nordic Sage, Abyssal Tide &amp; Washi Sakura</sub>
+</p>
+
+### 2. Three New Studio Themes & Flagship v2 Capabilities
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/09-theme-botanical-light.webp" alt="New Theme: Nordic Sage Botanical Light" />
+      <br /><sub><b>New Theme: Nordic Sage (Light)</b> · Botanical rice-paper surfaces, jade leaf veins &amp; warm cedar accents</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/10-theme-oceanic-dark.webp" alt="New Theme: Abyssal Tide Oceanic Dark" />
+      <br /><sub><b>New Theme: Abyssal Tide (Dark)</b> · Mariana abyssal blue, sonar ripples &amp; bioluminescent cyan telemetry</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/11-theme-sakura-light.webp" alt="New Theme: Washi Sakura Light" />
+      <br /><sub><b>New Theme: Washi Sakura (Light)</b> · Echizen washi warmth, nocturnal gold-leaf sakura hero &amp; high-contrast legibility</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/12-budget-relay-rotation.webp" alt="Multi-Account Monthly Budget Relay & Health Probe" />
+      <br /><sub><b>Monthly Budget Relay ($0.50 Line)</b> · Deduplicated pool &amp; bill runway forecast, official round-down preview &amp; live probes</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/13-rotation-wizard.webp" alt="4-Step One-Click Rotation & Budget Relay Wizard" />
+      <br /><sub><b>4-Step One-Click Rotation Wizard</b> · 4 ready-to-use templates with strict non-destructive protection for legacy groups</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/14-orphan-resource-audit.webp" alt="Hidden Cloud Cost Audit & Guarded Cleanup" />
+      <br /><sub><b>Hidden Cloud Cost Audit</b> · Detects idle EIPs, unattached disks, orphan snapshots &amp; KeepCharging stops with monthly waste estimate</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Click to expand: More Operational Views (Instance Cards / 4-Step EIP Swap / Shift Schedules / Explicit DNS / Bark)</b></summary>
+<br />
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/03-instances-cards.png" alt="Instance Card View" />
+      <br /><sub><b>Instance Cards</b> · Ownership badges, bound domains, StopCharging alerts, old-IP rollback &amp; drag-to-sort</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/04-eip-wizard.png" alt="4-Step Lossless EIP Replacement Wizard" />
+      <br /><sub><b>4-Step Lossless EIP Wizard</b> · 12-attribute cloud verification, Shared Bandwidth Package re-join &amp; rollback</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/05-rotation-keepalive.png" alt="Shift Timetable & Hourly Traffic Balance" />
+      <br /><sub><b>Shift Schedules &amp; Traffic Balance</b> · 24h timetables, 1–31 day calendars, keep/stop off-duty rules &amp; keep-alive</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/06-dns-bindings.png" alt="Explicit Multi-Domain DNS Bindings" />
+      <br /><sub><b>Explicit Multi-Domain DNS</b> · Bind multiple records to any node or group; never writes empty records during transitions</sub>
+    </td>
+  </tr>
+</table>
+<p align="center">
+  <img src="image/07-bark-notifications.png" alt="Multi-Channel Notification Matrix & Bark" width="92%" />
+  <br /><sub><b>4-Channel Event Matrix &amp; Standalone Bark</b> · SMTP / Telegram / Webhook / Bark routing with quiet hours &amp; critical alert bypass</sub>
+</p>
+</details>
+
+---
+
+## What's New in v2
+
+### 1. Multi-Account Budget Relay (`budget` Mode) & 4-Step One-Click Wizard
+Built for Alibaba Cloud International small-bill cost control (commonly referenced around the `< $0.50 USD` monthly round-down reference line) and predictable multi-account budgeting:
+- **100% Non-Destructive to Existing Setups**: The wizard exclusively creates a new, independent rotation group and never modifies or overwrites existing groups, keep-alive windows, or DNS records. Instances already in active groups are automatically locked against accidental conflicts.
+- **Two Smart Budgeting Strategies**:
+  - **Relay (`relay`, recommended)**: Set a per-account threshold (recommended `0.40–0.45 USD` to absorb 1–3h BSS billing lag). As the active account approaches the line, the controller automatically brings up the next healthy standby node, switches bound DNS smoothly, and stops the off-duty node with `StopCharging`.
+  - **Equalize (`equalize`)**: Evaluates deduplicated monthly bills across accounts at hourly intervals and shifts duty to the lowest-spend account once the spread exceeds your hysteresis gap.
+- **High-Precision Billing & End-of-Month Protection**: Automatically deduplicates bills under the same Alibaba Cloud parent account, supports conservative unposted-usage estimation, displays 4-decimal `RoundDownDiscount` & product breakdowns, lets you choose between `stop_all` (hard budget lock) or `keep_lowest` (availability fallback) when all members reach the cap, and resets automatically on the 1st of each month (UTC+8).
+
+### 2. Hidden Cloud Cost Audit & Guarded One-Click Cleanup
+Unexpected bills after stopping an instance usually come from forgotten hourly-billed resources. Under **Accounts & Billing → Hidden Cloud Cost Audit**, scan every configured account in one click:
+- Detects **unassociated idle EIPs**, **unattached standalone disks (`Available`)**, **stale non-image orphan snapshots**, and **stopped ECS instances still in `KeepCharging` mode**, summarizing estimated monthly waste by currency (`USD` / `CNY`).
+- Enforces strict pre-cleanup safety checks (region ownership, deletion protection flags, active EIP-swap retention locks) plus explicit user confirmation.
+
+### 3. Periodic Service Health Probes (`TCP / HTTP / HTTPS`) & Auto-Failover
+- Each rotation group can enable periodic **TCP**, **HTTP**, or **HTTPS** health checks with custom port/path, latency tracking, and built-in public IPv4 SSRF protection (blocking private, loopback, and cloud metadata ranges).
+- Once consecutive failures hit your threshold, the controller alerts immediately and fails over cleanly to the next healthy standby node while refreshing all bound DNS records.
+
+### 4. 11 Independent Studio Themes
+All 11 themes are complete, distinct visual systems — each with dedicated typography, surface geometry, custom vector navigation icons, matching ECharts palettes, and metadata-stripped compressed WebP assets (**315.9 KB total across all 39 WebP files**). Every theme is verified across all **22 Light & Dark modes** for WCAG AA+ contrast and zero layout overflow:
+
+| # | Theme Name | Style ID | Visual Direction |
+| :-: | :--- | :--- | :--- |
+| **01** | **Cozy Warm (Default · Umaru)** | `classic` | Default featured theme · warm apricot journal, Umaru illustrations & crystal-sand badges |
+| **02** | **Swiss Minimal** | `minimal` | Architectural Swiss grid, crisp 1px rules & vermilion precision accents |
+| **03** | **Orbital HUD** | `tech` | Deep-space holographic grid, corner reticles & pulsed telemetry readouts |
+| **04** | **Pure Bauhaus** | `flat` | Zero-shadow geometric color blocking & bold Bauhaus cutouts |
+| **05** | **Liquid Glass** | `apple` | macOS translucent glassmorphism, squircle corners & optical refraction |
+| **06** | **Aurora Prism** | `aurora` | Polar gradient iridescence, prism borders & soft starlight ambience |
+| **07** | **Cyber Neon** | `cyber` | Chamfered cybernetic chassis, dual-tone neon accents & scanline texture |
+| **08** | **Atelier Gold** | `inkgold` | Obsidian matte black paired with 18K brushed champagne gold details |
+| **09** | **Nordic Sage (New)** | `botanical` | Kyoto bamboo paper surfaces, botanical jade veining & warm cedar tones |
+| **10** | **Abyssal Tide (New)** | `oceanic` | Mariana abyssal indigo, sonar wave motifs & luminous ocean cyan |
+| **11** | **Washi Sakura (New)** | `sakura` | Echizen washi warmth, nocturnal gold-leaf sakura hero & crisp rose accents |
+
+---
+
+## Full Feature Matrix
+
+| Category | Capabilities |
+| :--- | :--- |
+| **Tri-Source Traffic & POSIX Probe** | Combines **CDT Official Billing** + **CMS Hybrid Window (`3600s` + `60s`)** + **60s Pure POSIX Local Probe** (`#!/bin/sh`, zero Bash dependency, works on Debian/Ubuntu/Alpine/RHEL; auto-configures `vnstat` 1-min flush aligned to UTC+8 calendar months; supports EIP `tx`-only and Shared Bandwidth Package `max(rx, tx)` modes with mid-month calibration and spike guards). |
+| **Multi-Tier Circuit Breaker & StopCharging** | Supports **Stop & Notify**, **Non-Disruptive Soft Breaker** (unbind EIP / exclusive outbound-blocking SG rule with 1st-of-month auto-recovery), and **Alert Only**. Supports global and per-instance `StopCharging` vs `KeepCharging`, automatically warning when an instance falls back to paid stop. |
+| **4-Step Lossless EIP Replacement** | Inspects **12 cloud attributes** (`BGP`/`BGP_PRO`, billing type, bandwidth, resource group, deletion protection, `CommonBandwidthPackage`) before swapping; auto-enrolls the new EIP into the original Shared Bandwidth Package and updates all bound DNS records; supports retaining the old IP for one-click lossless rollback. |
+| **Shift Schedules & Traffic Balancing** | **Shift**: `00:00–24:00` daily timetables, `1–31` monthly calendars (stackable with daily windows), fixed-hour rotation, idle gap full-stop, and automatic skip on stuck startup (`3×` / `180s`).<br>**Balance**: `1/3/6/12/24h` top-of-hour evaluation, manual trigger, per-member off-duty policy (`keep`/`stop`), and 10s fast-poll convergence. |
+| **Single-Node Keep-Alive Windows** | Independent daily time window (supports `24:00` and cross-midnight ranges like `20:00–06:00`) intersected with monthly day range (`1–31`); silent off-window stops without false alerts; automatically yields when joining a rotation group. |
+| **Budget Relay & 4-Step Wizard** | Multi-account `budget` mode (`relay` / `equalize`) + 4-step wizard; deduplicated parent-account billing, unposted estimate, 4-decimal `RoundDownDiscount`, exhaustion policy (`stop_all` / `keep_lowest`), monthly reset, and multi-pool runway forecasts. |
+| **Health Probes & Orphan Cost Audit** | **TCP/HTTP/HTTPS Health Probes** with SSRF guard, latency metrics, and auto-failover.<br>**Hidden Cost Audit** for idle EIPs, unattached disks, orphan snapshots, and `KeepCharging` stops with guarded cleanup. |
+| **Explicit Multi-Domain DNS** | Supports **Cloudflare / Alibaba Cloud DNS / Tencent DNSPod / Huawei Cloud DNS** with read-only connectivity tests; bind multiple subdomains or `@` to any instance or group; preserves last valid IP during stops/swaps and never writes empty records. |
+| **Batch Ops & Multi-Spec Spot Rebuild** | Multi-select **Start / StopCharging / Reboot / Stop Pref / Maintenance Takeover**, plus one-click `SSH Config` & `CSV` export. Spot rebuild templates support **fallback instance types (`FallbackInstanceTypes`) & cross-zone failover**. |
+| **Billing Center (BSS)** | China (`CNY`) & International (`USD`) balance, monthly overview, pretax/discount/round-down/outstanding breakdown, 7/14/30-day item bills, cross-region deduplication, low-balance alerts, and linear extrapolation breaker. |
+| **Quiet Hours, Passkey, TG Bot & Backups** | **SMTP**, **Two-Way Telegram Bot** (`/rotations`, `/billing`, inline actions), **Standalone Bark**, **WeCom/DingTalk/Feishu/ServerChan Webhooks**, and **Quiet Hours** (critical alerts always break through); **Multi-Device Passkey** with anti-lockout guard, scoped API keys, and **Argon2id + SecretBox** encrypted backups (`.ecsbkp`) with S3/WebDAV upload. |
+
+---
+
+## Quick Deploy & Upgrade
+
+### Option 1: Docker Compose (Recommended · Single Container)
+
+```bash
+mkdir -p ~/cdt-ecs && cd ~/cdt-ecs
+cat > docker-compose.yml <<'EOF'
+services:
+  ecs-controller:
+    image: ghcr.io/clawpai/cdt-ecs:latest
+    container_name: ecs-controller
+    restart: unless-stopped
+    ports:
+      - "43211:8080"
+    volumes:
+      - controller_data:/var/lib/ecs-controller
+    environment:
+      TZ: Asia/Shanghai
+      ECS_DATA_DIR: /var/lib/ecs-controller
+      ECS_HTTP_ADDR: :8080
+      ECS_COOKIE_SECURE: "0"          # Set to "1" behind HTTPS reverse proxy
+      ECS_MONITOR_INTERVAL: "60"      # Background polling interval (seconds)
+    security_opt:
+      - no-new-privileges=true
+
+volumes:
+  controller_data:
+EOF
+
+docker compose up -d
+```
+
+Inspect the one-time setup token (`ECS_SETUP_TOKEN`) and open `http://<SERVER_IP>:43211` to set your admin password:
+
+```bash
+docker logs ecs-controller
+```
+
+### Option 2: Clone & Build Locally
+
+```bash
+git clone https://github.com/clawpai/CDT-ecs.git
+cd CDT-ecs
+
+# Pull prebuilt multi-arch GHCR image
+./deploy.sh
+
+# Or build directly from Go source
+./deploy.sh --build
+```
+
+### Lossless Upgrade, Password Reset & Full Uninstall / Clean Reinstall
+
+```bash
+# Seamless in-place upgrade (auto-migrates SQLite while preserving all data & groups)
+docker compose pull && docker compose up -d
+
+# Reset forgotten admin password on host (without losing data)
+docker exec -it -u ecs-controller ecs-controller ecs-controller reset-password
+
+# Full removal including the controller_data volume (use this for a completely fresh reinstall)
+docker compose down -v
+# If a legacy ./data/data.sqlite exists in the cloned repo directory, remove it too so it is not re-migrated:
+# rm -rf ./data/data.sqlite ./data/.secret_encryption.key
+
+# Liveness & readiness probes (compatible with Uptime Kuma)
+curl -fsS http://127.0.0.1:43211/healthz
+curl -fsS http://127.0.0.1:43211/readyz
+```
+
+---
+
+## Alibaba Cloud RAM Least-Privilege Policies
+
+Never use your root account AccessKey. Create a dedicated RAM user in the [Alibaba Cloud RAM Console](https://ram.console.aliyun.com/) and attach one of the policies below:
+
+### Plan A: Full-Featured Custom Policy JSON (Recommended)
+
+<details open>
+<summary><b>Click to collapse/expand Plan A JSON (Monitoring, Auto-Stop, Budget Relay, Orphan Cleanup, EIP Swap, Spot &amp; BSS)</b></summary>
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:DescribeImages",
+        "ecs:DescribeInstanceTypes",
+        "ecs:DescribeAvailableResource",
+        "ecs:DescribeInstances",
+        "ecs:DescribeDisks",
+        "ecs:DeleteDisk",
+        "ecs:DescribeSnapshots",
+        "ecs:DeleteSnapshot",
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:DescribeSecurityGroupAttribute",
+        "ecs:DescribeInstanceVncUrl",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:RebootInstance",
+        "ecs:ModifyInstanceNetworkSpec",
+        "ecs:AuthorizeSecurityGroup",
+        "ecs:AuthorizeSecurityGroupEgress",
+        "ecs:RevokeSecurityGroupEgress",
+        "ecs:CreateSecurityGroup",
+        "ecs:DeleteSecurityGroup",
+        "ecs:RunInstances",
+        "ecs:DeleteInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "vpc:DescribeEipAddresses",
+        "vpc:AllocateEipAddress",
+        "vpc:AssociateEipAddress",
+        "vpc:UnassociateEipAddress",
+        "vpc:ReleaseEipAddress",
+        "vpc:ModifyEipAddressAttribute",
+        "vpc:DescribeCommonBandwidthPackages",
+        "vpc:AddCommonBandwidthPackageIp",
+        "vpc:RemoveCommonBandwidthPackageIp",
+        "vpc:DescribeVpcs",
+        "vpc:DescribeVSwitches",
+        "vpc:CreateVpc",
+        "vpc:CreateVSwitch",
+        "vpc:DeleteVpc",
+        "vpc:DeleteVSwitch"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cms:DescribeMetricList",
+        "cms:QueryMetricList",
+        "cdt:ListCdtInternetTraffic",
+        "cdt:GetCdtService"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "bss:DescribeBillOverview",
+        "bss:DescribeCashDetail",
+        "bssapi:QueryAccountBalance",
+        "bssapi:QueryBillOverview",
+        "bssapi:DescribeInstanceBill",
+        "bssapi:DescribeSplitItemBill",
+        "bssapi:QueryInstanceBill",
+        "bssopenapi:QueryAccountBalance",
+        "bssopenapi:QueryBillOverview",
+        "bssopenapi:DescribeInstanceBill",
+        "bssopenapi:DescribeSplitItemBill",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary><b>Plan B: Minimal Guard Policy JSON (Monitoring + Start/Stop + Budget Relay only; blocks instance creation/deletion &amp; EIP purchase)</b></summary>
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:DescribeInstances",
+        "ecs:DescribeDisks",
+        "ecs:DeleteDisk",
+        "ecs:DescribeSnapshots",
+        "ecs:DeleteSnapshot",
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:DescribeSecurityGroupAttribute",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:RebootInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "vpc:DescribeEipAddresses",
+        "vpc:DescribeCommonBandwidthPackages"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cms:DescribeMetricList",
+        "cms:QueryMetricList",
+        "cdt:ListCdtInternetTraffic",
+        "cdt:GetCdtService",
+        "bss:DescribeBillOverview",
+        "bss:DescribeCashDetail",
+        "bssapi:QueryAccountBalance",
+        "bssapi:QueryBillOverview",
+        "bssapi:DescribeInstanceBill",
+        "bssapi:DescribeSplitItemBill",
+        "bssapi:QueryInstanceBill",
+        "bssopenapi:QueryAccountBalance",
+        "bssopenapi:QueryBillOverview",
+        "bssopenapi:DescribeInstanceBill",
+        "bssopenapi:DescribeSplitItemBill",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+</details>
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `ECS_IMAGE` | `ghcr.io/clawpai/cdt-ecs:latest` | Default container image used by `deploy.sh` |
+| `ECS_BIND_HOST` | `0.0.0.0` | Host bind address (use `127.0.0.1` behind local Nginx/OpenResty) |
+| `ECS_PORT` | `43211` | Host exposed port |
+| `ECS_COOKIE_SECURE` | `0` | Set to `1` when serving strictly over HTTPS |
+| `ECS_SETUP_TOKEN` | Auto-generated | One-time initialization token (active only before first setup) |
+| `ECS_MONITOR_INTERVAL` | `60` | Background polling interval in seconds (min `30`) |
+| `ECS_TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | Comma-separated proxy IPs/CIDRs trusted for `X-Forwarded-*` headers |
+
+---
+
+## Development & Verification
+
+```bash
+# Go vet & race detector across all 8 packages
+go vet ./...
+go test -race -count=1 ./...
+
+# Frontend logic, 11-theme contract & privacy mask tests (116 tests)
+node --test tests/*.cjs
+
+# Multi-viewport headless Chrome privacy & responsive layout audit
+node tests/browser/privacy.cjs
+```
+
+---
+
+## Upstream Credits & Open-Source Attributions
+
+This project builds upon the open-source work, architecture, and libraries below. Deepest thanks to every original author and contributor:
+
+### 1. Upstream Core Projects
+
+| Repository | Original Authors & Contributors | License | Lineage & Feature Attribution |
+| :--- | :--- | :---: | :--- |
+| [`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor) (`main`) | **青柠** (NodeSeek `@qning` / [`@wang4386`](https://github.com/wang4386)), [`@xiamiyu123`](https://github.com/xiamiyu123), [`@260yinpan`](https://github.com/260yinpan), [`@GGBondHere`](https://github.com/GGBondHere), [`@imengying`](https://github.com/imengying), [`@kfqkfy`](https://github.com/kfqkfy) | MIT | Pioneering single-binary Go + SQLite Alibaba Cloud CDT monitor & ECS automation console (first CDT panel on NodeSeek); laid the foundation for shared-pool deduplication, `KeepCharging`/`StopCharging`, CNY/USD billing cache, scoped API keys, S3/WebDAV backups & multi-channel notifications |
+| [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) (`main`) | [`@Kori1c`](https://github.com/Kori1c), [`@xixi-zhao`](https://github.com/xixi-zhao) | MIT | Evolved from `wang4386/CDT-Monitor` with dual CMS + CDT verification, ECS creation wizard & managed EIP swaps, Passkey login, 6-decimal billing precision alignment, journal log motion & one-click crystal-sand privacy masking |
+| [`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) (`main`) | [`@BeacherZ`](https://github.com/BeacherZ), [`@PyGuy2`](https://github.com/PyGuy2) | MIT | 4-step lossless EIP replacement (Shared Bandwidth Package re-join & old-IP rollback), shift schedules (`0–24h` / `1–31` days / gap stop / stuck-boot failover), hourly traffic balancing, single-node keep-alive windows, explicit multi-domain DNS bindings, `vnStat` minute probe calibration & standalone Bark alerts |
+
+### 2. Third-Party Open-Source Libraries
+
+| Library | Author / Maintainer | License | Purpose |
+| :--- | :--- | :---: | :--- |
+| [`vuejs/core` (Vue.js v3.5.28)](https://github.com/vuejs/core) | Yuxi (Evan) You & Vue contributors | MIT | Frontend reactive UI runtime (`static/vue.global.prod.js`) |
+| [`apache/echarts` (v5.4.3)](https://github.com/apache/echarts) & [`zrender`](https://github.com/ecomfe/zrender) | Apache Software Foundation & Baidu ECOMFE | Apache-2.0 / BSD-3-Clause | Traffic & billing visualization charts (`static/echarts.min.js`) |
+| [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite) | Jan Mercl & The Sqlite Authors | BSD-3-Clause / Public Domain | Pure-Go (`CGO_ENABLED=0`) embedded SQLite driver |
+| [`go-webauthn/webauthn`](https://github.com/go-webauthn/webauthn) | go-webauthn contributors | BSD-3-Clause | WebAuthn / Passkey biometric & hardware key authentication |
+| [`libdns`](https://github.com/libdns/libdns) (`alidns` / `tencentcloud` / `huaweicloud`) | Matthew Holt & libdns contributors | MIT | Alibaba Cloud DNS, Tencent DNSPod & Huawei Cloud DNS record sync |
+| [`aws/aws-sdk-go-v2`](https://github.com/aws/aws-sdk-go-v2) (`signer/v4`) | Amazon Web Services | Apache-2.0 | Offline SigV4 signing for encrypted S3-compatible backups |
+| [`golang.org/x/crypto`](https://cs.opensource.google/go/x/crypto) & [`golang.org/x/net`](https://cs.opensource.google/go/x/net) | The Go Authors | BSD-3-Clause | Argon2id, NaCl SecretBox (`XSalsa20-Poly1305`), bcrypt & SOCKS5 proxy |
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

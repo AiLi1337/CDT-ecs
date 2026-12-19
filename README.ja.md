@@ -1,0 +1,510 @@
+<div align="center">
+
+<img src="image/hero-banner.jpg" alt="CDT-ECS Hero Banner" width="100%" />
+
+# CDT-ECS — Alibaba Cloud ECS & CDT スマート通信量ガード＆マルチノード編排コンソール
+
+**3系統トラフィック遮断 · 複数アカウント月額予算リレー＆4ステップ一括ウィザード · 隠れ課金ヘルスチェック · 定期ヘルスプローブ · 4ステップ無停止 EIP 切替 · 11種類の独立デザインテーマ**
+
+<p>
+  <a href="README.MD">🇨🇳 简体中文</a> &nbsp;|&nbsp;
+  <a href="README.en.md">🇺🇸 English</a> &nbsp;|&nbsp;
+  <b>🇯🇵 日本語</b>
+</p>
+
+[![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
+[![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
+[![Stack](https://img.shields.io/badge/Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?style=for-the-badge&logo=go&logoColor=white)](#全機能一覧マトリクス)
+[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#4-11種類の独立テーマビジュアルスタジオ)
+[![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=for-the-badge)](LICENSE)
+
+<p>
+  <a href="#実機スクリーンショット--11テーマスタジオ">実機画面</a> ·
+  <a href="#v2-主要新機能ハイライト">新機能詳細</a> ·
+  <a href="#全機能一覧マトリクス">全機能一覧</a> ·
+  <a href="#クイックデプロイ--無停止アップグレード">導入手順</a> ·
+  <a href="#alibaba-cloud-ram-最小権限ポリシー">RAM 権限</a> ·
+  <a href="#環境変数リファレンス">環境変数</a> ·
+  <a href="#ソースコード帰属とオープンソース謝辞">著作権・謝辞</a>
+</p>
+
+</div>
+
+---
+
+> ### プロジェクト概要
+> **CDT-ECS** は、Alibaba Cloud（アリババクラウド）の従量課金 / スポット ECS および CDT（Cloud Data Transfer）無料・段階制トラフィック枠向けに開発された、**単一コンテナ・外部依存ゼロのセルフホスト運用コンソール**です。
+>
+> **純 Go 1.26（CGO レス静的バイナリ）＋組み込み SQLite ＋ Vue 3 ＋ ECharts** で構築されており、わずか数十 MB のメモリで軽快に動作。**既存の SQLite データボリュームや旧ローテーション設定と 100% 後方互換**を保ちます。単機 200 GB 無料枠の超過防止から、国際版複数アカウントの月額予算リレー、複数ドメイン DNS 同期、4ステップ無損失 EIP 交換、クラウド隠れ課金の自動監査まで、洗練されたマルチテーマ UI で一元管理できます。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🛡️ 3系統トラフィック保護 &amp; $0.50 月額予算リレー</h4>
+      <b>CDT 公式台帳 ＋ CMS ハイブリッド窓 ＋ 60秒純 POSIX ローカルプローブ</b>を統合。国際版アカウントの月額予算リレー・均等化に対応し、公式端数切捨て（<code>RoundDownDiscount</code>）を高精度表示して予算上限を厳格に守ります。
+    </td>
+    <td width="50%" valign="top">
+      <h4>✨ 4ステップ一括ウィザード &amp; 既存設定の完全保護</h4>
+      <b>4種類の定番テンプレート</b>を内蔵し、BSS 権限事前診断・共有プール残日数試算・節約停止チェックを自動化。常に新しい独立グループを作成するため、<b>設定済みの既存ローテーションや DNS 記録を一切上書きしません</b>。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🔍 クラウド隠れ課金ヘルスチェック &amp; 定期プローブ</h4>
+      未紐付けの遊休 EIP、未マウントの独立ディスク、期限切れ孤立スナップショット、課金継続停止（<code>KeepCharging</code>）中の ECS を一括検出し安全に整理。<b>TCP / HTTP / HTTPS</b> 定期プローブによる自動フェイルオーバーも搭載。
+    </td>
+    <td width="50%" valign="top">
+      <h4>🎨 11種類の独立デザインテーマ &amp; 超軽量アセット</h4>
+      デフォルトの<b>クラシック暖色（うまるテーマ）</b>を筆頭に、11種類の独立デザイン言語 × 22通りのライト/ダーク表示すべてで WCAG AA+ コントラストを検証済み。メタデータ除去済み WebP 画像一式は合計わずか <b>315.9 KB</b> です。
+    </td>
+  </tr>
+</table>
+
+> **オープンソース系譜と謝辞（Fork 宣言・著作権表記）**
+> - **初代オープンソース基盤**：**[`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor)**（NodeSeek 初のアリババクラウド CDT 監視＆ECS 自動制御パネル）に由来 — 原作者 **青柠**（NodeSeek `@qning` / GitHub [`@wang4386`](https://github.com/wang4386)）、および貢献者 [`@xiamiyu123`](https://github.com/xiamiyu123)、[`@260yinpan`](https://github.com/260yinpan)、[`@GGBondHere`](https://github.com/GGBondHere)、[`@imengying`](https://github.com/imengying)、[`@kfqkfy`](https://github.com/kfqkfy)。
+> - **直接 Fork ブランチ**：本プロジェクトは **[`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller) の `main` ブランチから直接 Fork**（`wang4386/CDT-Monitor` をベースに発展）— 作者 [`@Kori1c`](https://github.com/Kori1c) および貢献者 [`@xixi-zhao`](https://github.com/xixi-zhao)。単一バイナリ Go + SQLite 構成、多系統検証モデル、高精度請求書整合、ワンクリック晶砂プライバシーマスクを継承しています。
+> - **マルチノード編排の統合**：さらに **[`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management) の `main` ブランチ**の中核機能を深く統合 — 原作者 [`@BeacherZ`](https://github.com/BeacherZ) および貢献者 [`@PyGuy2`](https://github.com/PyGuy2)（共有帯域パッケージ自動再加入付き4ステップ無損失 EIP 交換、日次/月次シフト表＆空き時間停止、単機キープアライブ時間帯、明示的マルチドメイン DNS 紐付け、純 POSIX プローブ、独立 Bark 通知）。
+> - **統合リファクタリング＆セキュリティ強化**：[`@clawpai`](https://github.com/clawpai)（詳細は末尾の[ソースコード帰属とオープンソース謝辞](#ソースコード帰属とオープンソース謝辞)をご参照ください）。3名の上流原作者（**青柠 `@wang4386`**、**`@Kori1c`**、**`@BeacherZ`**）および全コミュニティ貢献者に心より感謝申し上げます。本プロジェクトは引き続き [MIT License](LICENSE) の下で公開されます。
+
+---
+
+## 実機スクリーンショット & 11テーマスタジオ
+
+> **プライバシー保護について**：以下のスクリーンショットはすべて **RFC 5737 / RFC 2606 のドキュメント用アドレス**（`203.0.113.x`、`198.51.100.x`、`example.com`）を用いてローカル生成し、画像メタデータを完全削除しています。実在のクラウド情報や個人情報は一切含まれていません。
+
+### 1. デフォルト第1テーマ（クラシック暖色 · うまる）＆ 11テーマギャラリー
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/01-dashboard-dark.png" alt="デフォルトテーマ：クラシック暖色（うまる・ダーク）" />
+      <br /><sub><b>デフォルトテーマ #1：クラシック暖色（うまる · ダーク）</b> · プール別ガード、24h/30d 推移、多通貨請求サマリー</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/02-dashboard-masked-light.png" alt="デフォルトテーマ：クラシック暖色（うまる・ライト＋ワンクリックマスク）" />
+      <br /><sub><b>デフォルトテーマ #1：クラシック暖色（うまる · ライト＋晶砂マスク）</b> · IP・キー・備考を一括モザイク保護</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="image/08-theme-studio-gallery.webp" alt="11種類の独立テーマスタジオ一覧" width="96%" />
+  <br /><sub><b>11種類の独立テーマビジュアルスタジオ</b> · クラシック暖色（うまる）、スイスミニマル、軌道 HUD、純バウハウス、リキッドグラス、オーロラプリズム、サイバーネオン、アトリエゴールド、翠竹和紙、深海潮汐、桜霧和紙をリロードなしで即時切替</sub>
+</p>
+
+### 2. 新規追加3テーマ ＆ v2 目玉機能プレビュー
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/09-theme-botanical-light.webp" alt="新テーマ：翠竹林風 Nordic Sage ライト" />
+      <br /><sub><b>新テーマ：翠竹林風（Nordic Sage · ライト）</b> · 京都の翠竹と宣紙の質感、翡翠の葉脈とシダーの温もり</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/10-theme-oceanic-dark.webp" alt="新テーマ：深海潮汐 Abyssal Tide ダーク" />
+      <br /><sub><b>新テーマ：深海潮汐（Abyssal Tide · ダーク）</b> · マリアナ海溝ブルー、ソナー波紋と高視認シアンチャート</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/11-theme-sakura-light.webp" alt="新テーマ：桜霧和紙 Washi Sakura ライト" />
+      <br /><sub><b>新テーマ：桜霧和紙（Washi Sakura · ライト）</b> · 越前和紙の温調、夜桜金箔漆器のヒーローと高コントラスト配色</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/12-budget-relay-rotation.webp" alt="複数アカウント月額予算リレー＆ヘルスプローブ" />
+      <br /><sub><b>月額予算リレー（$0.50 ライン対応）</b> · 重複除外プール＆請求残日数予測、公式端数切捨て表示、業務プローブ状態</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/13-rotation-wizard.webp" alt="4ステップ一括ローテーション設定ウィザード" />
+      <br /><sub><b>4ステップ一括ローテーションウィザード</b> · 4大シナリオテンプレートと既存設定へのゼロ侵襲保護</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/14-orphan-resource-audit.webp" alt="クラウド隠れ課金ヘルスチェック＆安全クリーンアップ" />
+      <br /><sub><b>クラウド隠れ課金ヘルスチェック</b> · 遊休 EIP・未マウントディスク・孤立スナップショット・通常停止課金を一括検出</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>クリックして展開：その他の定番運用画面（インスタンスカード / 4ステップ EIP 交換 / シフト表 / 明示的 DNS / Bark 通知）</b></summary>
+<br />
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/03-instances-cards.png" alt="インスタンスカード表示" />
+      <br /><sub><b>インスタンスカード表示</b> · 所属ラベル、関連ドメイン、節約停止警告、旧 IP ロールバック、ドラッグ並び替え</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/04-eip-wizard.png" alt="4ステップ無損失 EIP 交換ウィザード" />
+      <br /><sub><b>4ステップ無損失 EIP 交換</b> · 12項目のクラウド属性照合、共有帯域パッケージ自動再加入、旧 IP 保持ロールバック</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/05-rotation-keepalive.png" alt="シフト表＆毎時トラフィック均等化" />
+      <br /><sub><b>シフト表 &amp; トラフィック均等化</b> · 24時間シフト表、1〜31日カレンダー、待機時ポリシー、単機キープアライブ</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/06-dns-bindings.png" alt="明示的マルチドメイン DNS バインディング" />
+      <br /><sub><b>明示的マルチドメイン DNS</b> · 単機やグループへ複数ドメインを自由に紐付け、停止/切替時も空レコードを書き込まない保護</sub>
+    </td>
+  </tr>
+</table>
+<p align="center">
+  <img src="image/07-bark-notifications.png" alt="4チャネル通知マトリクスと独立 Bark 設定" width="92%" />
+  <br /><sub><b>4チャネルイベント配信マトリクス &amp; 独立 Bark 通知</b> · メール / Telegram / Webhook / Bark 配信と夜間おやすみモード</sub>
+</p>
+</details>
+
+---
+
+## v2 主要新機能ハイライト
+
+### 1. 複数アカウント月額予算リレー（`budget` モード）＆ 4ステップ一括ウィザード
+Alibaba Cloud 国際版の少額月額コスト管理（コミュニティで目安とされる `< $0.50 USD` 請求基準ライン）や複数アカウントの計画的な長期運用向けに新設：
+- **既存設定に 100% 無影響**：ウィザードは常に独立した新規グループのみを作成し、すでに構築済みの旧ローテーション・キープアライブ・DNS 設定を一切変更しません。稼働中グループに属するインスタンスは自動ロックされ衝突を防ぎます。
+- **2つの予算制御戦略**：
+  - **リレー制御（`relay`・推奨）**：1アカウントあたりの上限（BSS の 1〜3 時間反映遅延を見込んだ `0.40–0.45 USD` を推奨）に近づくと、自動で次の待機ノードを起動し DNS をシームレス切替、退勤ノードを `StopCharging` で節約停止します。
+  - **コスト均等化（`equalize`）**：毎時評価で各アカウントの当月有効請求額を比較し、最小差額を超えた際に最も消費の少ないアカウントへ自動切替します。
+- **高精度請求集計と月末セーフティ**：同一親アカウントの請求を自動重複除外、未計上分の保守的見積もり、小数第4位までの `RoundDownDiscount`・製品別内訳表示、全メンバー上限到達時の挙動選択（全停止 / 最低額1台維持）、翌月1日（UTC+8）の自動リセットを備えます。
+
+### 2. クラウド隠れ課金ヘルスチェック＆ワンクリック安全整理
+インスタンス停止後も続く意図しない課金の原因を、「アカウントと費用 → クラウド隠れ課金ヘルスチェック」で一括診断：
+- **未紐付け遊休 EIP**、**未マウントの独立ディスク（`Available`）**、**イメージ外の期限切れ孤立スナップショット**、**`KeepCharging` 状態で課金継続中の停止 ECS** を検出し、通貨別（USD / CNY）に月額ロスを試算。
+- 実行前に**リージョン整合・削除保護フラグ・EIP 交換保持ロック**を厳格検証し、明示的な二次確認を必須とすることで誤削除を防止します。
+
+### 3. 定期業務ヘルスプローブ（TCP / HTTP / HTTPS）＆自動フェイルオーバー
+- 各編排グループで **TCP**・**HTTP**・**HTTPS** プローブを設定可能（任意ポート / パス、応答遅延記録、プライベート IP・ループバック・メタデータ IP を遮断する SSRF 防御内蔵）。
+- 連続失敗回数がしきい値に達すると即時アラートを送信し、健全な待機ノードへ自動フェイルオーバー＆全関連 DNS を同期します。
+
+### 4. 11種類の独立テーマビジュアルスタジオ
+全11テーマは単なる配色変更ではなく、レイアウト設計・タイポグラフィ・独自カスタムベクターアイコン群・ECharts 配色・メタデータ除去済み圧縮 WebP アセット（全39ファイル合計 **315.9 KB**）を備えた独立デザインシステムです。ライト／ダーク計22モードすべてで WCAG AA+ コントラストとオーバーフローゼロを検証済み：
+
+| # | テーマ名 | スタイル ID | デザインコンセプト |
+| :-: | :--- | :--- | :--- |
+| **01** | **クラシック暖色（デフォルト・うまる）** | `classic` | デフォルト第1テーマ · 暖かいアプリコット手帳調、うまるイラストと晶砂バッジ |
+| **02** | **スイスミニマル** | `minimal` | スイス建築グリッド、1px 細線と朱色の精密アクセント |
+| **03** | **軌道 HUD（テック）** | `tech` | 深宇宙ホログラムグリッド、四隅照準マークとパルス計器 |
+| **04** | **純バウハウス（フラット）** | `flat` | 影・グラデーションなしの幾何学カラーブロックと大胆な切欠き |
+| **05** | **リキッドグラス（Apple 風）** | `apple` | macOS 半透明すりガラス、スーパー楕円角丸と光学屈折 |
+| **06** | **オーロラプリズム** | `aurora` | 極光グラデーション境界、プリズム発色と柔らかな星明かり |
+| **07** | **サイバーネオン** | `cyber` | 斜めカット装甲パネル、2色ネオン発光と走査線テクスチャ |
+| **08** | **アトリエゴールド（黒金）** | `inkgold` | 黒曜石マットブラックに 18K シャンパンゴールドの高級時計意匠 |
+| **09** | **翠竹林風（新規）** | `botanical` | 京都の翠竹と宣紙の質感、翡翠の葉脈とシダーの穏やかな調和 |
+| **10** | **深海潮汐（新規）** | `oceanic` | マリアナ海溝インディゴ、ソナー波紋と生物発光シアン |
+| **11** | **桜霧和紙（新規）** | `sakura` | 越前和紙の温かみ、夜桜金箔漆器の主ビジュアルと鮮やかな桜色 |
+
+---
+
+## 全機能一覧マトリクス
+
+| カテゴリ | 主な機能 |
+| :--- | :--- |
+| **3系統トラフィック & POSIX プローブ** | **CDT 公式請求** ＋ **CMS 混合窓（3600s + 60s）** ＋ **60秒純 POSIX プローブ**（`#!/bin/sh`・Bash 不要、Debian/Ubuntu/Alpine/RHEL 対応；`vnstat` 1分間隔＆UTC+8 自然月自動設定；独立 EIP `tx` 計測と共有帯域 `max(rx, tx)` 切替、月初補正、異常スパイク防御）。 |
+| **多段階遮断 & 節約停止（StopCharging）** | **停止＋通知**、**無電源断ソフト遮断（EIP 解除 / 専用 SG 送信ブロック＋毎月1日自動復旧）**、**通知のみ**を選択可能。全体・インスタンス個別に `StopCharging` / `KeepCharging` を設定でき、節約停止非対応時は自動警告。 |
+| **4ステップ無損失 EIP 交換** | 交換前に **12項目のクラウド属性**（`BGP`/`BGP_PRO`、課金方式、帯域、リソースグループ、削除保護、共有帯域パッケージ）を照合。新 EIP を元の共有帯域パッケージへ自動再加入＆全関連 DNS 更新；旧 IP を一時保持してワンクリック原状復帰も可能。 |
+| **シフト表 & 毎時トラフィック均等化** | **シフト（Shift）**：`00:00–24:00` 日次表、`1–31` 日月次表（日次時間帯と併用可）、固定時間切替、空き時間帯の全停止、起動停滞（3回/180秒）時の自動繰上げ。<br>**均等化（Balance）**：`1/3/6/12/24` 時間毎時判定、即時均等化、メンバー別待機ポリシー（`keep`/`stop`）。 |
+| **単機キープアライブ稼働窓** | インスタンスごとに日次時間帯（`24:00`・日付跨ぎ `20:00–06:00` 対応）と月次日付範囲（`1–31` 日）の積集合で稼働制御；時間外停止では誤報を出さず、編排グループ参加時は自動譲歩。 |
+| **予算リレー & 4ステップウィザード** | 複数アカウント `budget` モード（`relay` / `equalize`）＆4ステップウィザード、親アカウント請求重複除外、未計上見積もり、4桁 `RoundDownDiscount`、上限到達時アクション、残量＆残日数予測。 |
+| **ヘルスプローブ & 隠れ課金監査** | **TCP/HTTP/HTTPS プローブ**（SSRF 防止・応答時間記録・自動フェイルオーバー）および **隠れ課金一括スキャン＆安全クリーンアップ**。 |
+| **明示的マルチドメイン DNS** | **Cloudflare / Alibaba Cloud DNS / Tencent DNSPod / Huawei Cloud DNS** 対応（読み取り専用疎通テスト付き）；複数レコードを単機/グループに紐付け、停止や切替中も有効な IP を保持して空書きを防止。 |
+| **一括操作 & Spot 代替スペック復旧** | 複数選択での **起動 / 節約停止 / 再起動 / 停止モード設定 / メンテ引継ぎ**、`SSH Config` / `CSV` 出力；Spot 再構築テンプレートは**代替スペック（`FallbackInstanceTypes`）とマルチゾーン自動フォールバック**に対応。 |
+| **費用センター（BSS）& 予算保護** | 中国版（CNY）・国際版（USD）の残高・月額消費・割引/端数切捨て/未払内訳・7/14/30日明細・残高低下警告・日次線形予測遮断。 |
+| **おやすみ通知・Passkey・TG Bot・暗号化バックアップ** | **SMTP**、**双方向 Telegram Bot**（`/rotations`、`/billing`、インライン操作）、**独立 Bark**、**Webhook**、**夜間おやすみ時間帯**（重大アラートは即時貫通）；**複数デバイス Passkey**、権限分離 API Key、**Argon2id + SecretBox** 暗号化バックアップ（`.ecsbkp`・S3 / WebDAV 自動送信）。 |
+
+---
+
+## クイックデプロイ & 無停止アップグレード
+
+### 方法 1：Docker Compose ワンコマンド導入（推奨・単一コンテナ）
+
+```bash
+mkdir -p ~/cdt-ecs && cd ~/cdt-ecs
+cat > docker-compose.yml <<'EOF'
+services:
+  ecs-controller:
+    image: ghcr.io/clawpai/cdt-ecs:latest
+    container_name: ecs-controller
+    restart: unless-stopped
+    ports:
+      - "43211:8080"
+    volumes:
+      - controller_data:/var/lib/ecs-controller
+    environment:
+      TZ: Asia/Shanghai
+      ECS_DATA_DIR: /var/lib/ecs-controller
+      ECS_HTTP_ADDR: :8080
+      ECS_COOKIE_SECURE: "0"          # HTTPS リバースプロキシ配下では "1" を推奨
+      ECS_MONITOR_INTERVAL: "60"      # バックグラウンド監視間隔（秒）
+    security_opt:
+      - no-new-privileges=true
+
+volumes:
+  controller_data:
+EOF
+
+docker compose up -d
+```
+
+初回セットアップトークン（`ECS_SETUP_TOKEN`）をログで確認し、`http://サーバーIP:43211` にアクセスして管理者パスワードを設定します：
+
+```bash
+docker logs ecs-controller
+```
+
+### 方法 2：リポジトリをクローンして起動 / ソースからビルド
+
+```bash
+git clone https://github.com/clawpai/CDT-ecs.git
+cd CDT-ecs
+
+# GHCR のマルチアーキテクチャ済みイメージを取得して起動
+./deploy.sh
+
+# または Go ソースからローカルビルドして起動
+./deploy.sh --build
+```
+
+### 無停止アップグレード・パスワード初期化・完全アンインストール（ボリューム削除）
+
+```bash
+# データ完全保持アップグレード（SQLite スキーマを自動マイグレーション）
+docker compose pull && docker compose up -d
+
+# 管理者パスワードを忘れた場合のリセット（データは保持されます）
+docker exec -it -u ecs-controller ecs-controller ecs-controller reset-password
+
+# コンテナおよびデータボリューム（controller_data）を完全削除して初期化やり直し
+docker compose down -v
+# クローンディレクトリに旧 ./data/data.sqlite が残っている場合は再移行防止のため併せて削除：
+# rm -rf ./data/data.sqlite ./data/.secret_encryption.key
+
+# 死活・稼働準備チェック（Uptime Kuma 等の監視連携に対応）
+curl -fsS http://127.0.0.1:43211/healthz
+curl -fsS http://127.0.0.1:43211/readyz
+```
+
+---
+
+## Alibaba Cloud RAM 最小権限ポリシー
+
+ルートアカウントの AccessKey は絶対に使用せず、[Alibaba Cloud RAM コンソール](https://ram.console.aliyun.com/) で専用の RAM ユーザーを作成し、以下のカスタムポリシーを付与してください。
+
+### プラン A：全機能対応カスタムポリシー JSON（推奨）
+
+<details open>
+<summary><b>クリックして開閉：プラン A JSON（監視・自動停止・予算リレー・隠れ課金整理・EIP 交換・Spot・BSS 対応）</b></summary>
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:DescribeImages",
+        "ecs:DescribeInstanceTypes",
+        "ecs:DescribeAvailableResource",
+        "ecs:DescribeInstances",
+        "ecs:DescribeDisks",
+        "ecs:DeleteDisk",
+        "ecs:DescribeSnapshots",
+        "ecs:DeleteSnapshot",
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:DescribeSecurityGroupAttribute",
+        "ecs:DescribeInstanceVncUrl",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:RebootInstance",
+        "ecs:ModifyInstanceNetworkSpec",
+        "ecs:AuthorizeSecurityGroup",
+        "ecs:AuthorizeSecurityGroupEgress",
+        "ecs:RevokeSecurityGroupEgress",
+        "ecs:CreateSecurityGroup",
+        "ecs:DeleteSecurityGroup",
+        "ecs:RunInstances",
+        "ecs:DeleteInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "vpc:DescribeEipAddresses",
+        "vpc:AllocateEipAddress",
+        "vpc:AssociateEipAddress",
+        "vpc:UnassociateEipAddress",
+        "vpc:ReleaseEipAddress",
+        "vpc:ModifyEipAddressAttribute",
+        "vpc:DescribeCommonBandwidthPackages",
+        "vpc:AddCommonBandwidthPackageIp",
+        "vpc:RemoveCommonBandwidthPackageIp",
+        "vpc:DescribeVpcs",
+        "vpc:DescribeVSwitches",
+        "vpc:CreateVpc",
+        "vpc:CreateVSwitch",
+        "vpc:DeleteVpc",
+        "vpc:DeleteVSwitch"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cms:DescribeMetricList",
+        "cms:QueryMetricList",
+        "cdt:ListCdtInternetTraffic",
+        "cdt:GetCdtService"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "bss:DescribeBillOverview",
+        "bss:DescribeCashDetail",
+        "bssapi:QueryAccountBalance",
+        "bssapi:QueryBillOverview",
+        "bssapi:DescribeInstanceBill",
+        "bssapi:DescribeSplitItemBill",
+        "bssapi:QueryInstanceBill",
+        "bssopenapi:QueryAccountBalance",
+        "bssopenapi:QueryBillOverview",
+        "bssopenapi:DescribeInstanceBill",
+        "bssopenapi:DescribeSplitItemBill",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary><b>プラン B：最小限ガードポリシー JSON（監視・起動停止・予算リレーのみ、インスタンス新規作成や EIP 購入を禁止）</b></summary>
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeRegions",
+        "ecs:DescribeZones",
+        "ecs:DescribeInstances",
+        "ecs:DescribeDisks",
+        "ecs:DeleteDisk",
+        "ecs:DescribeSnapshots",
+        "ecs:DeleteSnapshot",
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:DescribeSecurityGroupAttribute",
+        "ecs:StartInstance",
+        "ecs:StopInstance",
+        "ecs:RebootInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "vpc:DescribeEipAddresses",
+        "vpc:DescribeCommonBandwidthPackages"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cms:DescribeMetricList",
+        "cms:QueryMetricList",
+        "cdt:ListCdtInternetTraffic",
+        "cdt:GetCdtService",
+        "bss:DescribeBillOverview",
+        "bss:DescribeCashDetail",
+        "bssapi:QueryAccountBalance",
+        "bssapi:QueryBillOverview",
+        "bssapi:DescribeInstanceBill",
+        "bssapi:DescribeSplitItemBill",
+        "bssapi:QueryInstanceBill",
+        "bssopenapi:QueryAccountBalance",
+        "bssopenapi:QueryBillOverview",
+        "bssopenapi:DescribeInstanceBill",
+        "bssopenapi:DescribeSplitItemBill",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+</details>
+
+---
+
+## 環境変数リファレンス
+
+| 変数名 | デフォルト値 | 説明 |
+| :--- | :--- | :--- |
+| `ECS_IMAGE` | `ghcr.io/clawpai/cdt-ecs:latest` | `deploy.sh` が使用するデフォルトコンテナイメージ |
+| `ECS_BIND_HOST` | `0.0.0.0` | ホスト待ち受けアドレス（ローカル Nginx/OpenResty 配下では `127.0.0.1` 推奨） |
+| `ECS_PORT` | `43211` | ホスト公開ポート |
+| `ECS_COOKIE_SECURE` | `0` | HTTPS 経由で公開する場合は `1` を設定 |
+| `ECS_SETUP_TOKEN` | 自動ランダム生成 | 初回初期化用ワンタイムトークン（初期化完了前のみ有効） |
+| `ECS_MONITOR_INTERVAL` | `60` | バックグラウンド監視周期（秒、最小 `30`） |
+| `ECS_TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | `X-Forwarded-*` ヘッダーを信頼するプロキシ IP/CIDR（カンマ区切り） |
+
+---
+
+## 開発と回帰テスト
+
+```bash
+# Go 静的解析および全8パッケージ競合検出テスト
+go vet ./...
+go test -race -count=1 ./...
+
+# フロントエンドロジック・11テーマ契約・プライバシーマスク単体テスト（全116件）
+node --test tests/*.cjs
+
+# マルチビューポート ヘッドレス Chrome プライバシー＆レスポンシブ検証
+node tests/browser/privacy.cjs
+```
+
+---
+
+## ソースコード帰属とオープンソース謝辞
+
+本プロジェクトは以下の上流オープンソースプロジェクトのソースコード・設計およびサードパーティ製ライブラリを活用しています。すべての原作者とコミュニティ貢献者に深く感謝いたします：
+
+### 1. 上流コアプロジェクト署名
+
+| リポジトリ | 原作者・貢献者 | ライセンス | ソース・機能の由来 |
+| :--- | :--- | :---: | :--- |
+| [`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor)（`main`） | **青柠**（NodeSeek `@qning` / [`@wang4386`](https://github.com/wang4386)）、[`@xiamiyu123`](https://github.com/xiamiyu123)、[`@260yinpan`](https://github.com/260yinpan)、[`@GGBondHere`](https://github.com/GGBondHere)、[`@imengying`](https://github.com/imengying)、[`@kfqkfy`](https://github.com/kfqkfy) | MIT | NodeSeek 初となる単一 Go + SQLite アリババクラウド CDT 監視＆ECS 自動制御基盤。共有プール重複除外、`KeepCharging`/`StopCharging`、CNY/USD 請求キャッシュ、API キー、WebDAV/S3 暗号化バックアップ、多チャネル通知の礎を構築 |
+| [`Kori1c/ecs-controller`](https://github.com/Kori1c/ecs-controller)（`main`） | [`@Kori1c`](https://github.com/Kori1c)、[`@xixi-zhao`](https://github.com/xixi-zhao) | MIT | `wang4386/CDT-Monitor` を基盤に CMS + CDT 二重検証、ECS 作成ウィザード＆管理 EIP 交換、Passkey ログイン、小数6桁請求精度整合、ログアニメーション、ワンクリック晶砂プライバシーマスクへ発展 |
+| [`BeacherZ/CDT-Management`](https://github.com/BeacherZ/CDT-Management)（`main`） | [`@BeacherZ`](https://github.com/BeacherZ)、[`@PyGuy2`](https://github.com/PyGuy2) | MIT | 4ステップ無損失 EIP 交換（共有帯域パッケージ再加入・旧 IP ロールバック）、シフト表（`0–24h` / `1–31` 日 / 空き停止 / 起動停滞繰上げ）、毎時トラフィック均等化、単機キープアライブ時間帯、明示的マルチドメイン DNS、`vnStat` 分単位プローブ補正、独立 Bark 通知 |
+
+### 2. 内蔵・利用サードパーティ製オープンソースライブラリ
+
+| ライブラリ | 作者 / メンテナー | ライセンス | 用途 |
+| :--- | :--- | :---: | :--- |
+| [`vuejs/core` (Vue.js v3.5.28)](https://github.com/vuejs/core) | Yuxi (Evan) You & Vue contributors | MIT | フロントエンドリアクティブ UI ランタイム（`static/vue.global.prod.js`） |
+| [`apache/echarts` (v5.4.3)](https://github.com/apache/echarts) & [`zrender`](https://github.com/ecomfe/zrender) | Apache Software Foundation & Baidu ECOMFE | Apache-2.0 / BSD-3-Clause | 通信量・費用推移グラフ描画エンジン（`static/echarts.min.js`） |
+| [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite) | Jan Mercl & The Sqlite Authors | BSD-3-Clause / Public Domain | 純 Go（`CGO_ENABLED=0`）組み込み SQLite ドライバ |
+| [`go-webauthn/webauthn`](https://github.com/go-webauthn/webauthn) | go-webauthn contributors | BSD-3-Clause | WebAuthn / Passkey 生体・ハードウェアキー認証実装 |
+| [`libdns`](https://github.com/libdns/libdns)（`alidns` / `tencentcloud` / `huaweicloud`） | Matthew Holt & libdns contributors | MIT | Alibaba Cloud DNS・Tencent DNSPod・Huawei Cloud DNS 同期ドライバ |
+| [`aws/aws-sdk-go-v2`](https://github.com/aws/aws-sdk-go-v2) (`signer/v4`) | Amazon Web Services | Apache-2.0 | S3 互換オブジェクトストレージ向け暗号化バックアップの SigV4 署名 |
+| [`golang.org/x/crypto`](https://cs.opensource.google/go/x/crypto) & [`golang.org/x/net`](https://cs.opensource.google/go/x/net) | The Go Authors | BSD-3-Clause | Argon2id、NaCl SecretBox（`XSalsa20-Poly1305`）、bcrypt、SOCKS5 プロキシ |
+
+---
+
+## ライセンス
+
+本プロジェクトは [MIT License](LICENSE) の下でオープンソース公開されています。

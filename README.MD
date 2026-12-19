@@ -4,14 +4,61 @@
 
 # CDT-ECS — 阿里云 ECS & CDT 智能流量守卫与多机编排控制台
 
-**三口径流量熔断 · 4 步向导无损换 EIP（含共享带宽包） · 时刻表/按月换班 · 单机保活 · 多域名 DNS · 独立 Bark 推送**
+**三口径流量熔断 · 多号月费预算接力与 4 步一键轮换向导 · 云端隐形扣费体检 · 周期性业务探活 · 4 步无损换 EIP · 十一套独立主题视觉工坊**
 
-[![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
-[![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
-[![Stack](https://img.shields.io/badge/Stack-Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?logo=go&logoColor=white)](#核心功能全景)
-[![License](https://img.shields.io/badge/License-MIT-8b5cf6)](LICENSE)
+<p>
+  <b>🇨🇳 简体中文</b> &nbsp;|&nbsp;
+  <a href="README.en.md">🇺🇸 English</a> &nbsp;|&nbsp;
+  <a href="README.ja.md">🇯🇵 日本語</a>
+</p>
+
+[![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
+[![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
+[![Stack](https://img.shields.io/badge/Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?style=for-the-badge&logo=go&logoColor=white)](#核心功能全景)
+[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#十一套独立主题视觉工坊)
+[![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=for-the-badge)](LICENSE)
+
+<p>
+  <a href="#界面实机预览与十一套主题工坊">实机预览</a> ·
+  <a href="#核心新特性深度解析">新特性详解</a> ·
+  <a href="#核心功能全景">功能全景</a> ·
+  <a href="#快速部署与升级">快速部署</a> ·
+  <a href="#阿里云-ram-子账号权限配置可直接复制">RAM 权限</a> ·
+  <a href="#环境变量参考">环境变量</a> ·
+  <a href="#源码署名与第三方开源组件致谢">开源署名</a>
+</p>
 
 </div>
+
+---
+
+> ### 项目简介
+> **CDT-ECS** 是面向阿里云按量付费 / 抢占式 ECS 与云数据传输（CDT）免费 / 阶梯流量场景打造的**单容器、零外部依赖、全栈自托管运维控制台**。
+>
+> 基于 **Go 1.26（纯静态编译，无 CGO）+ 嵌入式 SQLite + Vue 3 + ECharts** 构建，内存占用低至数十 MB，**100% 向下兼容既有 SQLite 数据卷与老编排配置**。无论是单机 200 GB 免费流量防超额熔断，还是多号国际站小额月费接力控费、多域名显式 DNS 联动、4 步无损换 EIP、云端隐形扣费体检，均可在一个清爽美观的多主题面板内闭环完成。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🛡️ 三口径流量护栏 &amp; 0.50 USD 预算接力</h4>
+      融合 <b>CDT 官方账本 + CMS 混合窗口 + 60 秒纯 POSIX 本地探针</b>；新增国际站月费控费接力与费用均摊，自动识别官方截尾抹零（<code>RoundDownDiscount</code>），严控单号月账单不超红线。
+    </td>
+    <td width="50%" valign="top">
+      <h4>✨ 4 步一键轮换向导 &amp; 老配置零侵入</h4>
+      内置 <b>4 大场景模板</b>，自动预检 BSS 权限、同主账号流量池覆盖天数与停机模式；向导仅新建独立编排组，<b>绝不修改或覆盖任何已配置好的旧轮换与 DNS 记录</b>。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🔍 云端隐形扣费体检 &amp; 周期性业务探活</h4>
+      一键扫描闲置未绑定 EIP、未挂载独立云盘、超期孤儿快照与普通停机仍计费实例，安全防误删清理；支持 <b>TCP / HTTP / HTTPS</b> 周期业务探活与自动故障转移。
+    </td>
+    <td width="50%" valign="top">
+      <h4>🎨 11 套独立主题视觉工坊 &amp; 极简轻量</h4>
+      <b>默认经典暖系（小埋主题）</b>领衔，共 11 套独立界面设计语言 × 22 种明暗模式，全部通过 WCAG AA+ 对比度校验；全套无元数据压缩 WebP 静态图集仅 <b>315.9 KB</b>。
+    </td>
+  </tr>
+</table>
 
 > **开源溯源与致谢（Fork 声明与项目谱系）**
 > - **初代开源底座**：溯源自 **[`wang4386/CDT-Monitor`](https://github.com/wang4386/CDT-Monitor)**（NodeSeek 站内首个阿里云 CDT 流量监控与 ECS 自动化控制面板）— 原作者 **青柠**（NodeSeek `@qning` / GitHub [`@wang4386`](https://github.com/wang4386)），以及贡献者 [`@xiamiyu123`](https://github.com/xiamiyu123)、[`@260yinpan`](https://github.com/260yinpan)、[`@GGBondHere`](https://github.com/GGBondHere)、[`@imengying`](https://github.com/imengying)、[`@kfqkfy`](https://github.com/kfqkfy)。
@@ -21,21 +68,69 @@
 
 ---
 
-## 界面实机预览
+## 界面实机预览与十一套主题工坊
 
-> 注：以下所有实机界面截图均基于 **RFC 5737 / RFC 2606 标准演示地址**（`203.0.113.x`、`198.51.100.x`、`example.com`）本地渲染，不含任何真实云资源数据。
+> **隐私安全声明**：以下全部实机截图均基于 **RFC 5737 / RFC 2606 标准演示地址**（`203.0.113.x`、`198.51.100.x`、`example.com`）本地渲染并剔除全部图像元数据，不含任何真实云账号或服务器隐私信息。
+
+### 1. 默认首推主题（小埋 · 经典暖系）与主题工坊总览
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="image/01-dashboard-dark.png" alt="暗色流量总览面板" />
-      <br /><sub><b>暗色指挥台主题</b> · 多流量池独立护栏、24h/30d 趋势与跨币种账单汇总</sub>
+      <img src="image/01-dashboard-dark.png" alt="默认主题：小埋经典暖系暗夜指挥台" />
+      <br /><sub><b>默认主题 #1：经典暖系（小埋 · 暗夜指挥台）</b> · 多流量池护栏、24h/30d 趋势与跨币种汇总</sub>
     </td>
     <td width="50%" align="center">
-      <img src="image/02-dashboard-masked-light.png" alt="亮色主题与一键晶砂打码" />
-      <br /><sub><b>暖昼亮色主题 + 一键打码</b> · 晶砂遮罩自动隐藏全部 IP、密钥、域名与备注</sub>
+      <img src="image/02-dashboard-masked-light.png" alt="默认主题：小埋经典暖系亮色与一键晶砂打码" />
+      <br /><sub><b>默认主题 #1：经典暖系（小埋 · 暖昼亮色 + 一键打码）</b> · 晶砂遮罩自动隐藏全部 IP、密钥与备注</sub>
     </td>
   </tr>
+</table>
+
+<p align="center">
+  <img src="image/08-theme-studio-gallery.webp" alt="十一套独立主题视觉工坊总览" width="96%" />
+  <br /><sub><b>十一套独立主题视觉工坊（Theme Studio）</b> · 经典暖系（小埋）、极简风、科技风、扁平风、苹果风、极光风、赛博风、黑金风、翠竹林风、深海潮汐、樱雾和纸一键无刷新切换</sub>
+</p>
+
+### 2. 新增三大主题与核心新功能实机展示
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/09-theme-botanical-light.webp" alt="新主题：翠竹林风 Nordic Sage" />
+      <br /><sub><b>新增主题：翠竹林风（Nordic Sage · 亮色）</b> · 京都翠竹宣纸质感、翡翠叶脉与雪松暖韵</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/10-theme-oceanic-dark.webp" alt="新主题：深海潮汐 Abyssal Tide" />
+      <br /><sub><b>新增主题：深海潮汐（Abyssal Tide · 暗色）</b> · 马里亚纳渊蓝、声呐波纹与荧光蓝绿图表</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/11-theme-sakura-light.webp" alt="新主题：樱雾和纸 Washi Sakura" />
+      <br /><sub><b>新增主题：樱雾和纸（Washi Sakura · 亮色）</b> · 越前和纸暖调、夜樱金箔漆器与高对比排版</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/12-budget-relay-rotation.webp" alt="多号月费预算接力与业务探活" />
+      <br /><sub><b>多号月费预算接力（0.50 USD 红线）</b> · 全组去重账单与流量池覆盖天数预测、官方抹零预览与业务探活</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="image/13-rotation-wizard.webp" alt="4 步一键配置多机轮换与预算接力向导" />
+      <br /><sub><b>4 步一键轮换向导</b> · 国际站 0.5 USD 控费接力 / 流量均衡 / 定时排班 / 主备高可用，零侵入保护老配置</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="image/14-orphan-resource-audit.webp" alt="云端隐形扣费体检与一键安全清理" />
+      <br /><sub><b>云端隐形扣费体检</b> · 一键检出闲置 EIP、未挂载云盘、孤儿快照与普通停机扣费实例，按币种估算月损</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><b>点击展开查看：更多经典运维模块实机预览（实例卡片 / 4 步换 EIP / 联合换班 / 显式多域名 DNS / 独立 Bark 推送）</b></summary>
+<br />
+<table>
   <tr>
     <td width="50%" align="center">
       <img src="image/03-instances-cards.png" alt="实例卡片视图与归属状态" />
@@ -49,22 +144,57 @@
   <tr>
     <td width="50%" align="center">
       <img src="image/05-rotation-keepalive.png" alt="联合换班时刻表与流量整点均衡" />
-      <br /><sub><b>联合换班 & 整点流量均衡</b> · 24h 时刻表、1–31 日排班、只停不拉与单机保活</sub>
+      <br /><sub><b>联合换班 &amp; 整点流量均衡</b> · 24h 时刻表、1–31 日排班、只停不拉与单机保活</sub>
     </td>
     <td width="50%" align="center">
       <img src="image/06-dns-bindings.png" alt="显式多域名 DNS 绑定管理" />
-      <br /><sub><b>显式多域名 DNS 绑定</b> · 多域名自由绑定单机或编排组，停机/换 IP 期间绝不写空</sub>
+      <br /><sub><b>显式多域名 DNS 绑定</b> · 多域名自由绑定单机或编排组，停机 / 换 IP 期间绝不写空</sub>
     </td>
   </tr>
 </table>
-
-<details>
-<summary><b>点击展开查看：四通道事件分发矩阵与独立 Bark 推送配置预览</b></summary>
-<br />
 <p align="center">
   <img src="image/07-bark-notifications.png" alt="通知分发矩阵与 Bark 独立通道" width="92%" />
+  <br /><sub><b>四通道事件分发矩阵与独立 Bark 推送</b> · 邮件 / Telegram / Webhook / Bark 独立编排，支持夜间免打扰与高危告警实时穿透</sub>
 </p>
 </details>
+
+---
+
+## 核心新特性深度解析
+
+### 1. 多号月费预算接力（`budget` 模式）与 4 步一键轮换向导
+针对阿里云国际站小额月费控费（社区常参考的 `< $0.50 USD` 账单截尾参考线）及多账号长周期稳定运行需求，新增独立 `budget` 编排模式与 4 步可视化向导：
+- **老配置 100% 零侵入**：向导永远只创建全新独立编排组，绝不改动或覆盖您已经配置好的旧轮换组、单机保活与 DNS 绑定；已加入活跃编排组的实例自动加锁防止冲突。
+- **双控费策略**：
+  - **接力控费（`relay`，推荐）**：推荐单号红线设为 `0.40–0.45 USD`（预留 1–3 小时 BSS 出账延迟缓冲），当前值班账号接近红线时自动拉起下一台健康备用节点、完成 DNS 平滑切换并将下班实例按 `StopCharging` 省钱停机。
+  - **费用均摊（`equalize`）**：按整点间隔比较各账号当月有效账单，超过最小差值自动切至消费最低的账号，让多号开销保持均衡。
+- **高精度账单融合与防误判**：同阿里云主账号自动去重；支持开启**保守模式（含在途未出账估算）**；账单总览以四位小数精准呈现折前金额、优惠、官方截尾抹零（`RoundDownDiscount`）与产品构成；全员达到红线时可自选「全员停机严格锁预算」或「保留消费最低一台保业务」，次月 1 日（北京时间）自动重置。
+
+### 2. 云端隐形扣费体检与一键安全清理
+停机后依然莫名扣费，往往源于遗留的按小时占压资源。在「账号与费用 → 云端隐形扣费体检」中可一键全账号扫描：
+- 自动识别 **闲置未绑定 EIP**、**未挂载独立云盘（Available）**、**非镜像超期孤儿快照** 以及 **处于 `KeepCharging` 普通停机仍在扣费的 ECS 实例**，按币种（USD / CNY）估算潜在月损。
+- 清理前强制校验**地域归属、删除保护状态、换 EIP 保留回退锁**，并要求二次明确确认，彻底避免误删业务资产。
+
+### 3. 周期性业务探活（TCP / HTTP / HTTPS）与自动故障转移
+- 每个多机编排组均可开启周期性业务探活，支持 **TCP 端口连通** 或 **HTTP / HTTPS 状态码校验**（自定义端口与路径，内置公网 IPv4 SSRF 安全防护，拒绝探测私网 / 回环 / 元数据地址）。
+- 实时记录最近探测延迟与状态，达到连续失败阈值时自动触发告警并无缝故障转移至健康备机，同时同步刷新全部关联域名解析。
+
+### 4. 十一套独立主题视觉工坊
+所有 11 套主题均为**独立设计语言**（非简单换色），各自拥有独立排版节奏、色彩体系、定制矢量导航图标库、ECharts 图表配色与无元数据压缩 WebP 视觉资产（全部 39 张 WebP 静态图合计仅 **315.9 KB**），22 种明暗模式全部通过自动化浏览器对比度与零溢出回归验证：
+
+| # | 主题名称 | 英文代号 | 风格定位与视觉特征 |
+| :-: | :--- | :--- | :--- |
+| **01** | **经典暖系（默认·小埋）** | `Cozy Warm` | 默认首推主题 · 暖杏手账质感、小埋插画导航与晶砂打码徽章 |
+| **02** | **极简风** | `Swiss Minimal` | 瑞士建筑网格、1px 细线排版与朱砂重点刻度 |
+| **03** | **科技风** | `Orbital HUD` | 深空全息网格、四角战术准星与脉冲仪表格栅 |
+| **04** | **扁平风** | `Pure Bauhaus` | 零阴影零渐变、包豪斯高饱和几何色块与利落切角 |
+| **05** | **苹果风** | `Liquid Glass` | macOS 液态毛玻璃、超椭圆圆角与通透光学折射 |
+| **06** | **极光风** | `Aurora Prism` | 北极流光幻彩边框、棱镜渐变晕染与柔光星芒 |
+| **07** | **赛博风** | `Cyber Neon` | 夜之城斜切机能面板、霓虹双色故障与扫描线质感 |
+| **08** | **黑金风** | `Atelier Gold` | 曜石黑基底搭配 18K 拉丝香槟金与高定腕表细纹 |
+| **09** | **翠竹林风（新增）** | `Nordic Sage` | 京都翠竹宣纸质感、翡翠叶脉线条与雪松温润配色 |
+| **10** | **深海潮汐（新增）** | `Abyssal Tide` | 马里亚纳渊蓝、声呐波纹动效与高可读生物荧光青 |
+| **11** | **樱雾和纸（新增）** | `Washi Sakura` | 京都越前和纸肌理、月影樱瓣深色主视觉与金箔漆器点缀 |
 
 ---
 
@@ -77,11 +207,12 @@
 | **4 步向导无损更换 EIP** | 先读取云端 **12 项配置**（`BGP`/`BGP_PRO` 线路、计费方式、独立基准带宽、资源组、删除保护、共享带宽包 `CommonBandwidthPackage`）生成签名核对单；新 EIP 绑定后自动加入原共享带宽包并同步全部关联 DNS；支持 **先保留旧 IP（可一键无损回退或确认后释放）** 与 **换完立即释放**，断点可续。 |
 | **联合换班 & 整点流量均衡** | **联合换班（Shift）**：支持一日一轮 `00:00–24:00` 时刻表、一月一轮 `1–31` 日排班（可叠加每日运行窗）与固定小时轮换，支持一键平摊、空档期全组停机待命、连续 3 次且超 180 秒启动卡死自动顺延接替。<br>**流量均衡（Balance）**：支持 `1/3/6/12/24` 小时整点网格评估、「立即均衡」及每成员下班策略（`keep` 只停不拉 / `stop` 自动停机），启停过渡期每 10 秒快轮询收敛。 |
 | **单机保活 & 运行窗口** | 按单台实例独立设置每日时间窗口（支持 `24:00` 与跨零点如 `20:00–06:00`）和每月日期窗口（`1–31` 日，小月自动对齐月末）的交集运行；窗口外静默停机不误报异常告警，入编排组自动让位防互搏。 |
-| **显式多域名 DNS 绑定** | 支持 **Cloudflare / 阿里云 DNS / 腾讯云 DNSPod / 华为云 DNS**；多条子域名或根域名 `@` 可绑定至任意单机或编排组，支持拖拽排序与手动校验同步；停机、空档或换 IP 过渡期间自动保持原有效解析，绝不写入空记录。 |
-| **抢占式（Spot）创建与重建** | 向导创建按量/抢占式实例（`NoSpot` / `SpotAsPriceGo` / `SpotWithPriceLimit`），支持保存为重建模板；监测到阿里云回收时自动按模板重建、复用原 EIP 并迁移域名与保活绑定。 |
-| **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限与按天线性外推保护。 |
-| **通知中心、Open API & 备份** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**、**独立 Bark 推送通道**（支持自建服务、分组、铃声、HTTP Basic Auth）与 **企业微信 / 钉钉 / 飞书 / Server酱 Webhook**；内置分级 API Key（含 iOS Scriptable 小组件 `/api/v1/widget/summary`）与 Argon2id 跨机自动重加密备份（`.ecsbkp`）。 |
-| **八套独立多主题视觉工坊** | 内置 **经典暖系 / 极简风（Swiss Minimal）/ 科技风（Orbital HUD）/ 扁平风（Pure Bauhaus）/ 苹果风（Liquid Glass）/ 极光风（Aurora Prism）/ 赛博风（Cyber Neon）/ 黑金风（Atelier Gold）** 八套完全独立的界面设计语言，各自拥有专属压缩徽标与主视觉、独立定制矢量图标库、图表配色与 GPU 动态交互光效，均支持明暗模式，右上角、登录页与设置页均可实时无刷新切换。 |
+| **月费预算接力 & 一键向导** | 多号月费预算接力（`budget` 模式）与 4 步一键轮换向导（100% 不修改既有老编排组）：支持国际站 `0.50 USD` 参考线接力控费（`relay`）与多号费用均摊（`equalize`）、同阿里云主账号账单去重、在途未出账估算、官方截尾抹零（`RoundDownDiscount`）与产品构成展示、全员达红线停机/保业务兜底、次月 1 日自动重置，以及总池剩余流量与覆盖天数预测。 |
+| **周期探活 & 隐形扣费体检** | **周期性业务探活（TCP/HTTP/HTTPS）**：自定义端口 / 路径、延迟追踪与连续失败自动告警或故障转移（内置公网 IPv4 SSRF 防护）。<br>**隐形扣费体检与安全清理**：一键扫描闲置未绑定 EIP、未挂载云盘、超期孤儿快照及普通停机仍计费（`KeepCharging`）实例，清理前强制校验地域、删除保护与换 IP 保留锁。 |
+| **显式多域名 DNS 绑定 & 测试** | 支持 **Cloudflare / 阿里云 DNS / 腾讯云 DNSPod / 华为云 DNS**（含只读一键连通性验证）；多条子域名或根域名 `@` 可绑定至任意单机或编排组，支持拖拽排序与手动校验同步；停机、空档或换 IP 过渡期间自动保持原有效解析，绝不写入空记录。 |
+| **批量操作 & 抢占式多规格兜底** | 实例支持列表 / 卡片多选 **批量开机 / 省钱停机 / 重启 / 停机偏好 / 维护接管**，以及一键导出 `SSH Config` 与 `CSV`。<br>抢占式（Spot）重建模板支持 **备选规格（`FallbackInstanceTypes`）与跨可用区自动降级兜底**，同区复用并自动回收未用网络资源。 |
+| **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、目录折前 / 优惠 / 官方抹零 / 已付待付总览、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限与按天线性外推保护。 |
+| **免打扰通知、Passkey & TG Bot** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**（支持 `/rotations`、`/billing` 与内联换班 / 预算评估 / 解除软熔断）、**独立 Bark 推送**、**企业微信 / 钉钉 / 飞书 / Server酱 Webhook** 与 **夜间免打扰时段**（常规播报延迟投递，全部高危告警实时穿透）；支持 **多设备 Passkey 备注管理与原子防锁死守卫**、分级 API Key 及 Argon2id 跨机重加密备份（`.ecsbkp`）。 |
 
 ---
 
@@ -110,7 +241,7 @@ services:
       ECS_COOKIE_SECURE: "0"          # 若通过 HTTPS 反向代理访问可改为 "1"
       ECS_MONITOR_INTERVAL: "60"      # 后台巡检周期（秒）
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
 
 volumes:
   controller_data:
@@ -138,16 +269,21 @@ cd CDT-ecs
 ./deploy.sh --build
 ```
 
-### 平滑升级与常用维护命令
+### 平滑升级、重置密码与彻底卸载重装
 
 ```bash
-# 无损升级（自动迁移 SQLite 表结构，保留全部账号、历史流量与加密凭据）
+# 无损升级（自动迁移 SQLite 表结构，保留全部账号、历史流量、编排组与加密凭据）
 docker compose pull && docker compose up -d
 
-# 忘记管理员密码时在宿主机重置（需以容器内 ecs-controller 用户执行）
+# 忘记管理员密码时在宿主机重置（不丢失数据，需以容器内 ecs-controller 用户执行）
 docker exec -it -u ecs-controller ecs-controller ecs-controller reset-password
 
-# 存活与巡检就绪检查（可接入 Uptime Kuma）
+# 彻底删除容器并清空数据卷重装（解决 docker rm 后仍保留旧数据的问题）
+docker compose down -v
+# 若仓库目录下曾有旧 ./data/data.sqlite 需一并清理，避免空卷启动时自动迁移：
+# rm -rf ./data/data.sqlite ./data/.secret_encryption.key
+
+# 存活与巡检就绪检查（可接入 Uptime Kuma 等监控）
 curl -fsS http://127.0.0.1:43211/healthz
 curl -fsS http://127.0.0.1:43211/readyz
 ```
@@ -165,7 +301,7 @@ curl -fsS http://127.0.0.1:43211/readyz
 
 ### 方案 A：全功能推荐版自定义策略 JSON（直接复制）
 
-> 适用场景：完整使用 **流量监控、自动关机/开机保活、联合换班、4 步无损换 EIP（含共享带宽包自动出入包）、不断电软熔断、在线改带宽、Web VNC、Spot 实例创建/回收自动重建、BSS 余额与账单明细** 全部功能。
+> 适用场景：完整使用 **流量监控、自动关机 / 开机保活、联合换班、月费预算接力、隐形扣费体检与清理、4 步无损换 EIP（含共享带宽包自动出入包）、不断电软熔断、在线改带宽、Web VNC、Spot 实例创建 / 多规格兜底重建、BSS 余额与账单明细** 全部功能。
 
 ```json
 {
@@ -181,6 +317,9 @@ curl -fsS http://127.0.0.1:43211/readyz
         "ecs:DescribeAvailableResource",
         "ecs:DescribeInstances",
         "ecs:DescribeDisks",
+        "ecs:DeleteDisk",
+        "ecs:DescribeSnapshots",
+        "ecs:DeleteSnapshot",
         "ecs:DescribeNetworkInterfaces",
         "ecs:DescribeSecurityGroupAttribute",
         "ecs:DescribeInstanceVncUrl",
@@ -239,6 +378,10 @@ curl -fsS http://127.0.0.1:43211/readyz
         "bssapi:DescribeInstanceBill",
         "bssapi:DescribeSplitItemBill",
         "bssapi:QueryInstanceBill",
+        "bssopenapi:QueryAccountBalance",
+        "bssopenapi:QueryBillOverview",
+        "bssopenapi:DescribeInstanceBill",
+        "bssopenapi:DescribeSplitItemBill",
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"
@@ -247,9 +390,10 @@ curl -fsS http://127.0.0.1:43211/readyz
 }
 ```
 
-### 方案 B：极简风控版自定义策略 JSON（仅监控 + 开关机保活/换班，不含买机器/换 IP/删实例）
+<details>
+<summary><b>方案 B：极简风控版自定义策略 JSON（仅监控 + 开关机保活 / 换班 / 预算接力，不含买机器 / 换 IP / 删实例）</b></summary>
 
-> 适用场景：机器已经开好，**仅需面板监控 CDT/CMS/账单流量并在超限时自动关机、执行单机保活或存量机器排班换班**，从根源禁止密钥购买新资源或释放实例。
+> 适用场景：机器已经开好，**仅需面板监控 CDT / CMS / 账单流量并在超限时自动关机、执行单机保活或存量机器排班换班**，从根源禁止密钥购买新资源或释放实例。
 
 ```json
 {
@@ -262,6 +406,9 @@ curl -fsS http://127.0.0.1:43211/readyz
         "ecs:DescribeZones",
         "ecs:DescribeInstances",
         "ecs:DescribeDisks",
+        "ecs:DeleteDisk",
+        "ecs:DescribeSnapshots",
+        "ecs:DeleteSnapshot",
         "ecs:DescribeNetworkInterfaces",
         "ecs:DescribeSecurityGroupAttribute",
         "ecs:StartInstance",
@@ -292,6 +439,10 @@ curl -fsS http://127.0.0.1:43211/readyz
         "bssapi:DescribeInstanceBill",
         "bssapi:DescribeSplitItemBill",
         "bssapi:QueryInstanceBill",
+        "bssopenapi:QueryAccountBalance",
+        "bssopenapi:QueryBillOverview",
+        "bssopenapi:DescribeInstanceBill",
+        "bssopenapi:DescribeSplitItemBill",
         "sts:GetCallerIdentity"
       ],
       "Resource": "*"
@@ -300,20 +451,24 @@ curl -fsS http://127.0.0.1:43211/readyz
 }
 ```
 
-### 方案 C：懒人勾选官方系统策略对照表
+</details>
 
-若不想创建自定义 JSON，也可直接在 RAM 授权界面搜索勾选以下阿里云官方系统策略：
+<details>
+<summary><b>方案 C：懒人勾选官方系统策略对照表</b></summary>
+<br />
 
 | 系统策略名称 | 是否必选 | 用途说明 |
 | :--- | :---: | :--- |
-| `AliyunECSFullAccess` | **必选** | 查询实例、自动关机熔断、开机保活、换班、安全组熔断、创建/释放实例 |
+| `AliyunECSFullAccess` | **必选** | 查询实例、自动关机熔断、开机保活、换班、安全组熔断、创建 / 释放实例 |
 | `AliyunCloudMonitorReadOnlyAccess` | **必选** | 读取云监控 CMS 实例公网出站速率与累计流量 |
 | `AliyunCDTReadOnlyAccess` | **必选** | 读取云数据传输 CDT 官方月度流量账本 |
 | `AliyunVPCReadOnlyAccess` | **必选**（若已勾 `AliyunVPCFullAccess` 可省） | 查询实例绑定的弹性公网 IP 与共享带宽包属性 |
 | `AliyunEIPFullAccess` | 按需（换 IP 必选） | 一键无损更换 EIP、解绑 EIP 软熔断、在线调整 EIP 带宽 |
-| `AliyunVPCFullAccess` | 按需（共享带宽包出入包/建机必选） | 将新 EIP 自动移入/移出共享带宽包（`CommonBandwidthPackage`）、自动创建 VPC/交换机 |
-| `AliyunBSSReadOnlyAccess` | 按需（查账单必选） | 查询账户余额、月度消费概览与近 7/14/30 天实例账单明细 |
+| `AliyunVPCFullAccess` | 按需（共享带宽包出入包 / 建机必选） | 将新 EIP 自动移入 / 移出共享带宽包（`CommonBandwidthPackage`）、自动创建 VPC / 交换机 |
+| `AliyunBSSReadOnlyAccess` | 按需（查账单 / 预算接力必选） | 查询账户余额、月度消费概览与近 7/14/30 天实例账单明细 |
 | `AliyunDNSFullAccess` | 按需（仅使用阿里云 DNS 时可选） | 若「域名解析」服务商选择阿里云云解析 DNS 且共用同一把密钥时勾选 |
+
+</details>
 
 ---
 
@@ -322,6 +477,8 @@ curl -fsS http://127.0.0.1:43211/readyz
 - **流量池独立保护逻辑**
   - 首页总用量仅作汇总展示；每个流量池独立按 `本池有效用量 ≥ 本池配额 × 熔断百分比` 判定（如 `200 GB × 95% = 190 GB`）。通过 `sts:GetCallerIdentity` 识别同主账号指纹（仅存脱敏指纹），中国内地与非中国内地自动分池；同一主账号下若使用多把 RAM 密钥，可在账号组填写相同的「共享池名称」合并计池，不同阿里云账号切勿合并。
   - 有效用量取本月 **CDT 官方值**、**池内去重 CMS 累计值** 与 **在线探针值** 中的最大值，并对孤立尖峰做二次样本确认；由于阿里云 CDT 无原生硬限额且云端采样有延迟，建议预留 `90%–95%` 余量并配合本地探针使用，不能承诺极端突发下绝对零超额。
+- **国际站小额月费抹零与预算接力说明**
+  - 阿里云账单抹零策略由云厂商账务规则动态决定，本面板不保证任何账号必然触发抹零；核心价值在于**将单号月消费严格锁死在您的红线内并自动多号接力**。建议配合 `0.40–0.45 USD` 阈值、保守模式（含未出账在途估算）、`StopCharging` 节省停机与月底隐形扣费体检，兼顾控费精度与业务连续性。
 - **纯 POSIX 本地探针与共享带宽口径**
   - 在「实例 → 详情 → 本地流量探针」可一键生成安装与卸载命令。若控制台部署在反向代理子路径下，可在「设置 → 采集与费用」填写「面板公网访问地址（`public_url`）」自动生成准确安装命令。
   - 普通独立 EIP 默认选择 **独立 EIP（仅计出站 `tx`）**；加入阿里云共享带宽包的实例可切换为 **共享带宽包（`max(rx, tx)` 双向取大）**，安装脚本支持交互式读取面板当前云端流量作为月中初始校准偏移。
@@ -338,7 +495,7 @@ curl -fsS http://127.0.0.1:43211/readyz
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `ECS_IMAGE` | `ghcr.io/clawpai/cdt-ecs:latest` | 部署脚本默认使用的容器镜像 |
-| `ECS_BIND_HOST` | `0.0.0.0` | 宿主机监听地址（本机 Nginx/OpenResty 反代可设为 `127.0.0.1`） |
+| `ECS_BIND_HOST` | `0.0.0.0` | 宿主机监听地址（本机 Nginx / OpenResty 反代可设为 `127.0.0.1`） |
 | `ECS_PORT` | `43211` | 宿主机映射端口 |
 | `ECS_COOKIE_SECURE` | `0` | 全站启用 HTTPS 访问时建议设为 `1` |
 | `ECS_SETUP_TOKEN` | 自动随机生成 | 首次部署初始化口令（仅未初始化前生效，可在 `docker logs` 查看） |
@@ -350,11 +507,11 @@ curl -fsS http://127.0.0.1:43211/readyz
 ## 开发与回归验证
 
 ```bash
-# Go 静态检查与竞态单测
+# Go 静态检查与竞态单测（8 个核心包全量通过）
 go vet ./...
 go test -race -count=1 ./...
 
-# 前端逻辑与隐私遮罩单测
+# 前端逻辑、11 套主题视觉合约与隐私遮罩单测（116 项全量通过）
 node --test tests/*.cjs
 
 # 多视口无头浏览器隐私泄露与响应式布局测试（需安装 playwright-core 与本地 Chrome）
@@ -365,7 +522,7 @@ node tests/browser/privacy.cjs
 
 ## 源码署名与第三方开源组件致谢
 
-本项目在开发与演进过程中使用了以下上游开源项目的源码/设计及第三方开源库，谨向所有原作者与社区贡献者致谢：
+本项目在开发与演进过程中使用了以下上游开源项目的源码 / 设计及第三方开源库，谨向所有原作者与社区贡献者致谢：
 
 ### 1. 上游核心项目署名
 
