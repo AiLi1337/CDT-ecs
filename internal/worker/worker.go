@@ -147,7 +147,25 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 				apiInterval = 600
 			}
 			shared := w.sharedMembers(accounts)
-			sem := make(chan struct{}, 6)
+			// Two-tier concurrency throttling: global cap 8, per-owner cap 2 so
+			// multiple instances under one Aliyun account never trigger Throttling.User.
+			globalSem := make(chan struct{}, 8)
+			var ownerSemMu sync.Mutex
+			ownerSems := map[string]chan struct{}{}
+			getOwnerSem := func(acc app.Account) chan struct{} {
+				ownerKey := w.Store.Owner(acc.AccessKeyID)
+				if ownerKey == "" {
+					ownerKey = acc.AccessKeyID
+				}
+				ownerSemMu.Lock()
+				defer ownerSemMu.Unlock()
+				ch, ok := ownerSems[ownerKey]
+				if !ok {
+					ch = make(chan struct{}, 2)
+					ownerSems[ownerKey] = ch
+				}
+				return ch
+			}
 			var wg sync.WaitGroup
 			for i := range accounts {
 				account := accounts[i]
@@ -157,37 +175,64 @@ func (w *Worker) Monitor(ctx context.Context, interval time.Duration) {
 				wg.Add(1)
 				go func(acc app.Account) {
 					defer wg.Done()
+					oSem := getOwnerSem(acc)
 					select {
-					case sem <- struct{}{}:
-						defer func() { <-sem }()
+					case oSem <- struct{}{}:
+						defer func() { <-oSem }()
 					case <-ctx.Done():
 						return
 					}
+					select {
+					case globalSem <- struct{}{}:
+						defer func() { <-globalSem }()
+					case <-ctx.Done():
+						return
+					}
+					accCtx, accCancel := context.WithTimeout(ctx, 45*time.Second)
+					defer accCancel()
 					member := *w
 					member.deferSharedSchedule = shared[acc.ID]
-					member.processMonitorAccount(ctx, acc, now, threshold, thresholdAction, shutdownMode, keepAlive, monthlyAutoStart, apiInterval)
+					member.processMonitorAccount(accCtx, acc, now, threshold, thresholdAction, shutdownMode, keepAlive, monthlyAutoStart, apiInterval)
 				}(account)
 			}
 			wg.Wait()
 			w.completeSharedChecks(ctx, shared, now, threshold, thresholdAction, shutdownMode, keepAlive, monthlyAutoStart)
 			// Reconcile multi-instance orchestration groups after fresh traffic checks.
-			w.reconcileRotations(ctx, now, threshold, shutdownMode)
+			rotCtx, rotCancel := context.WithTimeout(ctx, 60*time.Second)
+			w.reconcileRotations(rotCtx, now, threshold, shutdownMode)
+			rotCancel()
 			// Billing is independent of CMS/ECS refresh failures and runs after
 			// protection decisions so slow billing cannot delay this cycle's stops.
 			if enableBilling {
-				w.refreshBillingAccounts(ctx, accounts, now)
+				billCtx, billCancel := context.WithTimeout(ctx, 60*time.Second)
+				w.refreshBillingAccounts(billCtx, accounts, now)
+				billCancel()
 			}
 			// Inventory and periodic DNS reconciliation can each take many
 			// seconds. Existing instances get a protection decision first.
-			w.reconcileCloudInventory(ctx, time.Now())
+			invCtx, invCancel := context.WithTimeout(ctx, 90*time.Second)
+			w.reconcileCloudInventory(invCtx, time.Now())
+			invCancel()
 			if (w.ddnsEnabled() || w.ddnsProviderReady()) && !w.DryRun() {
 				lastDDNS, _ := strconv.ParseInt(w.Store.GetSetting("last_ddns_reconcile", "0"), 10, 64)
 				if now.Unix()-lastDDNS >= 6*60*60 {
-					w.syncAllDDNS(ctx)
+					ddnsCtx, ddnsCancel := context.WithTimeout(ctx, 45*time.Second)
+					w.syncAllDDNS(ddnsCtx)
+					ddnsCancel()
 					_ = w.Store.SetSetting("last_ddns_reconcile", strconv.FormatInt(now.Unix(), 10))
 				}
 			}
-			w.runDailyTrafficSummary(ctx, now)
+			sumCtx, sumCancel := context.WithTimeout(ctx, 45*time.Second)
+			w.runDailyTrafficSummary(sumCtx, now)
+			sumCancel()
+			// v3 low-frequency proactive safety & auxiliary maintenance.
+			v3Accounts := accounts
+			if freshAccounts, fErr := w.Store.LoadAccounts(false); fErr == nil {
+				v3Accounts = freshAccounts
+			}
+			v3Ctx, v3Cancel := context.WithTimeout(ctx, 60*time.Second)
+			w.runV3Maintenance(v3Ctx, v3Accounts, now)
+			v3Cancel()
 			if ctx.Err() == nil {
 				w.finishCycle(ctx, now, interval)
 			}
@@ -283,6 +328,9 @@ func (w *Worker) processMonitorAccount(ctx context.Context, account app.Account,
 	if instance.ZoneID != "" {
 		account.ZoneID = instance.ZoneID
 	}
+	account.ExpiredTime = instance.ExpiredTime
+	account.AutoReleaseTime = instance.AutoReleaseTime
+	account.DeletionProtection = instance.DeletionProtection
 	account.LastSeenAt, account.MissingCount, account.MissingSince, account.CloudPresence = now.Unix(), 0, 0, "present"
 	if account.PublicIPMode == "eip" && account.EIPAddress != "" {
 		account.PublicIP = account.EIPAddress

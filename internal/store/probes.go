@@ -191,7 +191,7 @@ func (s *Store) SetProbeCalibrationOffset(accountID int64, offsetBytes float64) 
 	return s.GetProbeByAccount(accountID)
 }
 
-const probeSelectCols = `id,account_id,COALESCE(instance_id,''),token_hash,token_encrypted,COALESCE(enabled,1),COALESCE(net_mode,'eip'),COALESCE(iface,''),COALESCE(billing_month,''),COALESCE(tx_bytes,0),COALESCE(rx_bytes,0),COALESCE(monthly_bytes,0),COALESCE(peak_bytes,0),COALESCE(calibration_offset_bytes,0),COALESCE(last_rate_bps,0),COALESCE(hostname,''),COALESCE(source,''),COALESCE(last_report_at,0),created_at,updated_at`
+const probeSelectCols = `id,account_id,COALESCE(instance_id,''),token_hash,token_encrypted,COALESCE(enabled,1),COALESCE(net_mode,'eip'),COALESCE(iface,''),COALESCE(billing_month,''),COALESCE(tx_bytes,0),COALESCE(rx_bytes,0),COALESCE(monthly_bytes,0),COALESCE(peak_bytes,0),COALESCE(calibration_offset_bytes,0),COALESCE(last_rate_bps,0),COALESCE(hostname,''),COALESCE(source,''),COALESCE(last_report_at,0),COALESCE(offline_alerted_at,0),COALESCE(cpu_pct,-1),COALESCE(mem_pct,-1),COALESCE(disk_pct,-1),COALESCE(load1,-1),COALESCE(uptime_sec,0),created_at,updated_at`
 
 func (s *Store) GetProbeByAccount(accountID int64) (*app.TrafficProbe, error) {
 	row := s.DB.QueryRow(`SELECT `+probeSelectCols+` FROM traffic_probes WHERE account_id=? LIMIT 1`, accountID)
@@ -319,10 +319,63 @@ func (s *Store) CalibrateProbe(accountID int64, month string, cloudBytes float64
 	return err
 }
 
+// ManualCalibrateProbe applies an explicit operator-triggered calibration.
+// Unlike automatic upward calibration, it returns an error if the probe has not
+// reported in the active billing month, and when allowLower is true it also
+// permits setting an explicit targetGb below the current drifted reading.
+func (s *Store) ManualCalibrateProbe(accountID int64, month string, targetBytes float64, allowLower bool) (bool, float64, error) {
+	if math.IsNaN(targetBytes) || math.IsInf(targetBytes, 0) || targetBytes < 0 {
+		return false, 0, fmt.Errorf("探针数值无效")
+	}
+	p, err := s.GetProbeByAccount(accountID)
+	if err != nil {
+		return false, 0, err
+	}
+	if p == nil || !p.Enabled {
+		return false, 0, fmt.Errorf("该实例尚未启用本地流量探针")
+	}
+	if p.LastReportAt <= 0 || p.BillingMonth != month || app.BillingNow(time.Unix(p.LastReportAt, 0)).Format("2006-01") != month {
+		return false, 0, fmt.Errorf("探针本月尚无上报记录，请先安装并等待首次上报后再校准")
+	}
+	currentEffective := max(p.MonthlyBytes+p.CalibrationOffsetBytes, p.PeakBytes)
+	if !allowLower && targetBytes <= currentEffective {
+		return false, currentEffective / (1 << 30), nil
+	}
+	newOffset := targetBytes - p.MonthlyBytes
+	newPeak := targetBytes
+	if !allowLower {
+		newPeak = max(p.PeakBytes, targetBytes)
+	}
+	if _, err := s.DB.Exec(`UPDATE traffic_probes SET calibration_offset_bytes=?,peak_bytes=?,updated_at=? WHERE account_id=?`, newOffset, newPeak, time.Now().Unix(), accountID); err != nil {
+		return false, 0, err
+	}
+	return true, targetBytes / (1 << 30), nil
+}
+
+func (s *Store) SetProbeOfflineAlerted(accountID, alertedAt int64) error {
+	_, err := s.DB.Exec(`UPDATE traffic_probes SET offline_alerted_at=?,updated_at=? WHERE account_id=?`, alertedAt, time.Now().Unix(), accountID)
+	return err
+}
+
+func (s *Store) RecordProbeTelemetry(accountID int64, cpuPct, memPct, diskPct, load1 float64, uptimeSec int64) error {
+	clamp := func(v, hi float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > hi {
+			return -1
+		}
+		return math.Round(v*10) / 10
+	}
+	if uptimeSec < 0 {
+		uptimeSec = 0
+	}
+	_, err := s.DB.Exec(`UPDATE traffic_probes SET cpu_pct=?,mem_pct=?,disk_pct=?,load1=?,uptime_sec=?,offline_alerted_at=0,updated_at=? WHERE account_id=?`,
+		clamp(cpuPct, 100), clamp(memPct, 100), clamp(diskPct, 100), clamp(load1, 1000), uptimeSec, time.Now().Unix(), accountID)
+	return err
+}
+
 func (s *Store) scanProbe(scanner interface{ Scan(...any) error }, includeToken bool) (*app.TrafficProbe, error) {
 	var p app.TrafficProbe
 	var enabled int
-	err := scanner.Scan(&p.ID, &p.AccountID, &p.InstanceID, &p.TokenHash, &p.TokenEncrypted, &enabled, &p.NetMode, &p.InterfaceName, &p.BillingMonth, &p.TxBytes, &p.RxBytes, &p.MonthlyBytes, &p.PeakBytes, &p.CalibrationOffsetBytes, &p.LastRateBps, &p.Hostname, &p.Source, &p.LastReportAt, &p.CreatedAt, &p.UpdatedAt)
+	err := scanner.Scan(&p.ID, &p.AccountID, &p.InstanceID, &p.TokenHash, &p.TokenEncrypted, &enabled, &p.NetMode, &p.InterfaceName, &p.BillingMonth, &p.TxBytes, &p.RxBytes, &p.MonthlyBytes, &p.PeakBytes, &p.CalibrationOffsetBytes, &p.LastRateBps, &p.Hostname, &p.Source, &p.LastReportAt, &p.OfflineAlertedAt, &p.CPUPct, &p.MemPct, &p.DiskPct, &p.Load1, &p.UptimeSec, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

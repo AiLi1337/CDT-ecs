@@ -34,6 +34,106 @@ var optionalBackupTables = []string{
 	"api_keys",
 	"keepalives",
 	"dns_records",
+	"sg_temp_rules",
+}
+
+// InspectSnapshot opens an extracted backup SQLite file read-only to verify
+// integrity and summarize counts vs the live database without mutating state.
+func (s *Store) InspectSnapshot(path string, encryptionKey [32]byte) (*app.BackupPreview, error) {
+	if path == "" {
+		return nil, fmt.Errorf("snapshot path is empty")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("snapshot is unavailable: %w", err)
+	}
+	source, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("open restore snapshot: %w", err)
+	}
+	source.SetMaxOpenConns(1)
+	defer source.Close()
+	var integrity string
+	if err := source.QueryRow(`PRAGMA integrity_check`).Scan(&integrity); err != nil || integrity != "ok" {
+		if err == nil {
+			err = fmt.Errorf("integrity check returned %q", integrity)
+		}
+		return nil, fmt.Errorf("invalid restore snapshot: %w", err)
+	}
+	for _, table := range backupTables {
+		var count int
+		if err := source.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil || count != 1 {
+			return nil, fmt.Errorf("备份文件缺少核心表 %s", table)
+		}
+	}
+
+	countTable := func(db *sql.DB, table, where string) int {
+		var exists int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&exists); err != nil || exists != 1 {
+			return 0
+		}
+		q := `SELECT COUNT(*) FROM ` + table
+		if where != "" {
+			q += ` WHERE ` + where
+		}
+		var n int
+		_ = db.QueryRow(q).Scan(&n)
+		return n
+	}
+	countGroups := func(db *sql.DB) int {
+		var raw string
+		if err := db.QueryRow(`SELECT value FROM settings WHERE key='account_groups'`).Scan(&raw); err != nil || strings.TrimSpace(raw) == "" {
+			return 0
+		}
+		var groups []map[string]any
+		if json.Unmarshal([]byte(raw), &groups) == nil {
+			return len(groups)
+		}
+		return 0
+	}
+
+	backupCounts := map[string]int{
+		"accountGroups":  countGroups(source),
+		"accounts":       countTable(source, "accounts", "is_deleted=0"),
+		"rotationGroups": countTable(source, "rotation_groups", ""),
+		"dnsRecords":     countTable(source, "dns_records", ""),
+		"trafficProbes":  countTable(source, "traffic_probes", ""),
+		"spotTemplates":  countTable(source, "spot_templates", ""),
+		"keepalives":     countTable(source, "keepalives", "enabled=1"),
+		"apiKeys":        countTable(source, "api_keys", "revoked_at=0"),
+		"passkeys":       countTable(source, "passkey_credentials", ""),
+		"logs":           countTable(source, "logs", ""),
+	}
+	currentCounts := map[string]int{
+		"accountGroups":  countGroups(s.DB),
+		"accounts":       countTable(s.DB, "accounts", "is_deleted=0"),
+		"rotationGroups": countTable(s.DB, "rotation_groups", ""),
+		"dnsRecords":     countTable(s.DB, "dns_records", ""),
+		"trafficProbes":  countTable(s.DB, "traffic_probes", ""),
+		"spotTemplates":  countTable(s.DB, "spot_templates", ""),
+		"keepalives":     countTable(s.DB, "keepalives", "enabled=1"),
+		"apiKeys":        countTable(s.DB, "api_keys", "revoked_at=0"),
+		"passkeys":       countTable(s.DB, "passkey_credentials", ""),
+		"logs":           countTable(s.DB, "logs", ""),
+	}
+
+	warnings := make([]string, 0)
+	keyMatches := s.EncryptionKey() == encryptionKey
+	if !keyMatches {
+		warnings = append(warnings, "该备份来自另一台实例主密钥，恢复时将自动使用本机主密钥安全重加密所有云账号与通知凭据。")
+	}
+	if currentCounts["accounts"] > 0 && backupCounts["accounts"] == 0 {
+		warnings = append(warnings, fmt.Sprintf("注意：当前系统存在 %d 台实例，而该备份文件中实例数为 0，覆盖恢复将清空现有实例列表！", currentCounts["accounts"]))
+	}
+	if currentCounts["rotationGroups"] > backupCounts["rotationGroups"] {
+		warnings = append(warnings, fmt.Sprintf("注意：当前系统有 %d 个编排组，备份中仅有 %d 个，覆盖恢复将丢失多余编排组。", currentCounts["rotationGroups"], backupCounts["rotationGroups"]))
+	}
+	return &app.BackupPreview{
+		Valid:             true,
+		KeyMatchesCurrent: keyMatches,
+		BackupCounts:      backupCounts,
+		CurrentCounts:     currentCounts,
+		Warnings:          warnings,
+	}, nil
 }
 
 // Snapshot creates a consistent SQLite snapshot even while WAL mode is active.

@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -38,6 +39,10 @@ type Instance struct {
 	OSName             string  `json:"osName"`
 	StoppedMode        string  `json:"stoppedMode,omitempty"`
 	InternetBandwidth  int     `json:"internetMaxBandwidthOut"`
+	ExpiredTime        string  `json:"expiredTime,omitempty"`
+	AutoReleaseTime    string  `json:"autoReleaseTime,omitempty"`
+	DeletionProtection bool    `json:"deletionProtection,omitempty"`
+	SpotDuration       int     `json:"spotDuration,omitempty"`
 }
 
 type RunRequest struct {
@@ -211,7 +216,7 @@ func NewRPCService(accessKey, secret, region string) *Service {
 	noRedirect := func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	base := func(product, version, endpoint, prefix string) *RPCClient {
+	base := func(product, version, endpoint, prefix string, regionalErr error) *RPCClient {
 		return &RPCClient{
 			HTTPClient:      &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect},
 			Endpoint:        endpoint,
@@ -221,16 +226,16 @@ func NewRPCService(accessKey, secret, region string) *Service {
 			Secret:          secret,
 			defaultEndpoint: endpoint,
 			defaultPrefix:   prefix,
-			initErr:         regionErr,
+			initErr:         regionalErr,
 		}
 	}
 	return &Service{
-		ECS: base("Ecs", "2014-05-26", ecsEndpoint, "ecs"),
-		VPC: base("Vpc", "2016-04-28", vpcEndpoint, "vpc"),
-		EIP: base("Vpc", "2016-04-28", vpcEndpoint, "vpc"),
-		CMS: base("Cms", "2019-01-01", "https://metrics.aliyuncs.com/", ""),
-		CDT: base("CDT", "2021-08-13", "https://cdt.aliyuncs.com/", ""),
-		BSS: base("BssOpenApi", "2017-12-14", "https://business.aliyuncs.com/", ""),
+		ECS: base("Ecs", "2014-05-26", ecsEndpoint, "ecs", regionErr),
+		VPC: base("Vpc", "2016-04-28", vpcEndpoint, "vpc", regionErr),
+		EIP: base("Vpc", "2016-04-28", vpcEndpoint, "vpc", regionErr),
+		CMS: base("Cms", "2019-01-01", "https://metrics.aliyuncs.com/", "", nil),
+		CDT: base("CDT", "2021-08-13", "https://cdt.aliyuncs.com/", "", nil),
+		BSS: base("BssOpenApi", "2017-12-14", "https://business.aliyuncs.com/", "", nil),
 	}
 }
 
@@ -294,10 +299,30 @@ func (s *Service) vpcClient(region string) (*RPCClient, error) {
 	return &clone, nil
 }
 
+func (s *Service) eipClient(region string) (*RPCClient, error) {
+	if s == nil || s.EIP == nil {
+		return nil, fmt.Errorf("eip client is not configured")
+	}
+	if s.EIP.hasCustomEndpoint() {
+		return s.EIP, nil
+	}
+	ep, err := s.vpcURL(region)
+	if err != nil {
+		return nil, err
+	}
+	clone := *s.EIP
+	clone.Endpoint = ep
+	clone.defaultEndpoint = ep
+	return &clone, nil
+}
+
 func (s *Service) WithSite(siteType string) *Service {
 	copyService := *s
-	if app.NormalizeSiteType(siteType) == "international" && s.BSS != nil {
-		ep := "https://business.ap-southeast-1.aliyuncs.com/"
+	if s.BSS != nil && !s.BSS.hasCustomEndpoint() {
+		ep := "https://business.aliyuncs.com/"
+		if app.NormalizeSiteType(siteType) == "international" {
+			ep = "https://business.ap-southeast-1.aliyuncs.com/"
+		}
 		copyService.BSS = &RPCClient{
 			HTTPClient:      s.BSS.HTTPClient,
 			Endpoint:        ep,
@@ -337,21 +362,40 @@ func (s *Service) DescribeImagesForArchitecture(ctx context.Context, region, osK
 }
 
 func (s *Service) describeImages(ctx context.Context, region, osKey, architecture string) ([]map[string]any, error) {
-	params := map[string]string{"RegionId": region, "Status": "Available", "ImageOwnerAlias": "system", "PageSize": "100"}
-	if architecture != "" {
-		params["Architecture"] = architecture
-	}
-	result, err := s.ECS.Call(ctx, "DescribeImages", params)
-	if err != nil {
-		return nil, err
-	}
-	images := mapsAt(result, "Images.Image")
 	key := strings.ToLower(osKey)
 	out := make([]map[string]any, 0)
-	for _, image := range images {
-		text := strings.ToLower(stringValue(image["OSName"]) + " " + stringValue(image["OSNameEn"]) + " " + stringValue(image["ImageName"]))
-		if key == "" || ((strings.Contains(key, "debian") && strings.Contains(text, "debian")) || (strings.Contains(key, "ubuntu") && strings.Contains(text, "ubuntu")) || (strings.Contains(key, "windows") && strings.Contains(text, "windows")) || (strings.Contains(key, "alibaba") && strings.Contains(text, "alibaba")) || (strings.Contains(key, "centos") && strings.Contains(text, "centos")) || (strings.Contains(key, "alpine") && strings.Contains(text, "alpine"))) {
-			out = append(out, image)
+	for page := 1; page <= 5; page++ {
+		params := map[string]string{
+			"RegionId":        region,
+			"Status":          "Available",
+			"ImageOwnerAlias": "system",
+			"PageNumber":      strconv.Itoa(page),
+			"PageSize":        "100",
+		}
+		if architecture != "" {
+			params["Architecture"] = architecture
+		}
+		if strings.Contains(key, "windows") {
+			params["OSType"] = "windows"
+		} else if key != "" {
+			params["OSType"] = "linux"
+		}
+		result, err := s.ECS.Call(ctx, "DescribeImages", params)
+		if err != nil {
+			if page > 1 {
+				break
+			}
+			return nil, err
+		}
+		images := mapsAt(result, "Images.Image")
+		for _, image := range images {
+			text := strings.ToLower(stringValue(image["OSName"]) + " " + stringValue(image["OSNameEn"]) + " " + stringValue(image["ImageName"]))
+			if key == "" || ((strings.Contains(key, "debian") && strings.Contains(text, "debian")) || (strings.Contains(key, "ubuntu") && strings.Contains(text, "ubuntu")) || (strings.Contains(key, "windows") && strings.Contains(text, "windows")) || (strings.Contains(key, "alibaba") && strings.Contains(text, "alibaba")) || (strings.Contains(key, "centos") && strings.Contains(text, "centos")) || (strings.Contains(key, "alpine") && strings.Contains(text, "alpine"))) {
+				out = append(out, image)
+			}
+		}
+		if len(images) < 100 {
+			break
 		}
 	}
 	return out, nil
@@ -416,6 +460,10 @@ func (s *Service) DescribeAvailableZonesWithSpot(ctx context.Context, region, in
 	for _, zone := range zones {
 		status := strings.ToLower(stringValue(zone["Status"]))
 		if status != "" && status != "available" && status != "stock" {
+			continue
+		}
+		cat := strings.ToLower(stringValue(zone["StatusCategory"]))
+		if cat == "withoutstock" || cat == "soldout" || cat == "closedwithstock" || cat == "closedwithoutstock" {
 			continue
 		}
 		out = append(out, zone)
@@ -679,19 +727,34 @@ func (s *Service) ModifyBandwidth(ctx context.Context, region, id, publicIPMode,
 	if bandwidth < 1 || bandwidth > 1000 {
 		return fmt.Errorf("带宽峰值必须在 1 到 1000 Mbps 之间")
 	}
-	if publicIPMode == "eip" && strings.TrimSpace(eipAllocID) != "" {
+	if strings.EqualFold(strings.TrimSpace(publicIPMode), "eip") {
+		allocID := strings.TrimSpace(eipAllocID)
+		if allocID == "" {
+			return fmt.Errorf("该实例使用弹性公网 IP (EIP) 模式，但尚未获取到 EIP AllocationId，请先同步实例后再调整带宽")
+		}
 		_, err := s.EIP.Call(ctx, "ModifyEipAddressAttribute", map[string]string{
 			"RegionId":     region,
-			"AllocationId": eipAllocID,
+			"AllocationId": allocID,
 			"Bandwidth":    strconv.Itoa(bandwidth),
 		})
-		return err
+		if err != nil {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && (strings.Contains(strings.ToLower(apiErr.Code), "bandwidthpackage") || strings.Contains(strings.ToLower(apiErr.Message), "bandwidth package")) {
+				return fmt.Errorf("该 EIP 已加入共享带宽包，请前往阿里云共享带宽包调整带宽峰值 (%s)", apiErr.Code)
+			}
+			return err
+		}
+		return nil
 	}
-	_, err := s.ECS.Call(ctx, "ModifyInstanceNetworkSpec", map[string]string{
+	if bandwidth > 100 {
+		return fmt.Errorf("ECS 固定公网 IP 按流量计费带宽上限通常为 100 Mbps（如需更高带宽请使用弹性公网 IP）")
+	}
+	params := map[string]string{
 		"RegionId":                region,
 		"InstanceId":              id,
 		"InternetMaxBandwidthOut": strconv.Itoa(bandwidth),
-	})
+	}
+	_, err := s.ECS.Call(ctx, "ModifyInstanceNetworkSpec", params)
 	return err
 }
 
@@ -709,11 +772,18 @@ func isTrustedAliyunVNCURL(raw string) bool {
 	}
 	return host == "aliyuncs.com" ||
 		strings.HasSuffix(host, ".aliyuncs.com") ||
+		host == "alibabacloud.com" ||
+		strings.HasSuffix(host, ".alibabacloud.com") ||
 		host == "vncproxy.aliyun.com" ||
-		strings.HasSuffix(host, "-vncproxy.aliyun.com")
+		strings.HasSuffix(host, "-vncproxy.aliyun.com") ||
+		strings.HasSuffix(host, ".vnc.aliyun.com")
 }
 
 func (s *Service) DescribeInstanceVncURL(ctx context.Context, region, id string) (string, error) {
+	return s.DescribeInstanceVncURLForOS(ctx, region, id, "")
+}
+
+func (s *Service) DescribeInstanceVncURLForOS(ctx context.Context, region, id, osName string) (string, error) {
 	ecs, err := s.ecsClient(region)
 	if err != nil {
 		return "", err
@@ -732,15 +802,23 @@ func (s *Service) DescribeInstanceVncURL(ctx context.Context, region, id string)
 	if !isTrustedAliyunVNCURL(vncURL) {
 		return "", fmt.Errorf("阿里云返回的 VNC 地址不受信任或格式无效")
 	}
-	// Official Alibaba Cloud Web Workbench VNC console URL wrapper.
-	return "https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?vncUrl=" + url.QueryEscape(vncURL) + "&instanceId=" + url.QueryEscape(id) + "&isWindows=false", nil
+	isWin := "false"
+	if strings.Contains(strings.ToLower(osName), "windows") {
+		isWin = "true"
+	}
+	// Official Alibaba Cloud Web Workbench VNC console URL wrapper (15s TTL; never cache).
+	return "https://g.alicdn.com/aliyun/ecs-console-vnc2/0.0.8/index.html?vncUrl=" + url.QueryEscape(vncURL) + "&instanceId=" + url.QueryEscape(id) + "&isWindows=" + isWin, nil
 }
 
 func (s *Service) BlockSecurityGroupEgress(ctx context.Context, region, sgID string) error {
 	if strings.TrimSpace(sgID) == "" {
 		return fmt.Errorf("缺少安全组 ID，无法执行安全组断网保护")
 	}
-	_, err := s.ECS.Call(ctx, "AuthorizeSecurityGroupEgress", map[string]string{
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return err
+	}
+	_, err = ecs.Call(ctx, "AuthorizeSecurityGroupEgress", map[string]string{
 		"RegionId":        region,
 		"SecurityGroupId": sgID,
 		"IpProtocol":      "all",
@@ -751,19 +829,64 @@ func (s *Service) BlockSecurityGroupEgress(ctx context.Context, region, sgID str
 		"NicType":         "intranet",
 		"Description":     softBreakerSGDescription,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// Best-effort IPv6 egress drop for dual-stack VPC instances; ignore if VPC has no IPv6.
+	_, _ = ecs.Call(ctx, "AuthorizeSecurityGroupEgress", map[string]string{
+		"RegionId":        region,
+		"SecurityGroupId": sgID,
+		"IpProtocol":      "all",
+		"PortRange":       "-1/-1",
+		"Ipv6DestCidrIp":  "::/0",
+		"Policy":          "drop",
+		"Priority":        "1",
+		"NicType":         "intranet",
+		"Description":     softBreakerSGDescription,
+	})
+	return nil
 }
 
 func (s *Service) UnblockSecurityGroupEgress(ctx context.Context, region, sgID string) error {
 	if strings.TrimSpace(sgID) == "" {
 		return fmt.Errorf("缺少安全组 ID")
 	}
-	_, err := s.ECS.Call(ctx, "RevokeSecurityGroupEgress", map[string]string{
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return err
+	}
+	// Prefer exact SecurityGroupRuleId deletion when rules can be enumerated.
+	if rules, rErr := s.DescribeSecurityGroupRules(ctx, region, sgID, "egress"); rErr == nil {
+		var ruleIDs []string
+		for _, r := range rules {
+			if strings.EqualFold(r.Policy, "drop") && strings.EqualFold(r.IPProtocol, "all") && r.PortRange == "-1/-1" &&
+				(r.DestCidrIP == "0.0.0.0/0" || r.IPv6DestCidrIP == "::/0") && r.RuleID != "" &&
+				(r.Description == softBreakerSGDescription || r.Priority == "1") {
+				ruleIDs = append(ruleIDs, r.RuleID)
+			}
+		}
+		if len(ruleIDs) > 0 {
+			if err := s.RevokeSecurityGroupRuleByIDs(ctx, region, sgID, "egress", ruleIDs); err == nil {
+				return nil
+			}
+		}
+	}
+	_, err = ecs.Call(ctx, "RevokeSecurityGroupEgress", map[string]string{
 		"RegionId":        region,
 		"SecurityGroupId": sgID,
 		"IpProtocol":      "all",
 		"PortRange":       "-1/-1",
 		"DestCidrIp":      "0.0.0.0/0",
+		"Policy":          "drop",
+		"Priority":        "1",
+		"NicType":         "intranet",
+	})
+	_, _ = ecs.Call(ctx, "RevokeSecurityGroupEgress", map[string]string{
+		"RegionId":        region,
+		"SecurityGroupId": sgID,
+		"IpProtocol":      "all",
+		"PortRange":       "-1/-1",
+		"Ipv6DestCidrIp":  "::/0",
 		"Policy":          "drop",
 		"Priority":        "1",
 		"NicType":         "intranet",
@@ -841,6 +964,58 @@ func (s *Service) WaitInstanceReady(ctx context.Context, region, id string, time
 	}
 }
 
+func (s *Service) WaitInstanceRunning(ctx context.Context, region, id string, timeout time.Duration) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		inst, err := s.DescribeInstance(ctx, region, id)
+		if err != nil {
+			if time.Now().After(deadline) {
+				return err
+			}
+		} else if inst != nil && inst.Status == "Running" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等待实例 %s 进入 Running 状态超时", id)
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func sanitizeClientToken(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	out := b.String()
+	if out == "" {
+		out = "tok-" + nonce()
+	}
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
 func (s *Service) DeleteInstance(ctx context.Context, region, id string) error {
 	_, err := s.ECS.Call(ctx, "DeleteInstance", map[string]string{"RegionId": region, "InstanceId": id, "Force": "true"})
 	return err
@@ -853,9 +1028,9 @@ func (s *Service) RunInstances(ctx context.Context, req RunRequest) (RunResult, 
 		bandwidth = 0
 
 	}
-	clientToken := req.ClientToken
+	clientToken := sanitizeClientToken(req.ClientToken)
 	if clientToken == "" {
-		clientToken = req.InstanceName
+		clientToken = sanitizeClientToken(req.InstanceName)
 	}
 	p := map[string]string{
 		"RegionId":                req.RegionID,
@@ -878,6 +1053,9 @@ func (s *Service) RunInstances(ctx context.Context, req RunRequest) (RunResult, 
 
 	if req.DiskCategory != "" {
 		p["SystemDisk.Category"] = req.DiskCategory
+		if req.DiskCategory == "cloud_essd" {
+			p["SystemDisk.PerformanceLevel"] = "PL0"
+		}
 	}
 	if req.DiskSize > 0 {
 		p["SystemDisk.Size"] = strconv.Itoa(req.DiskSize)
@@ -1017,14 +1195,33 @@ func (s *Service) GetBilling(ctx context.Context, siteType, instanceID, billingC
 	if err != nil {
 		return 0, 0, "", err
 	}
-	billResult, err := bss.Call(ctx, "DescribeInstanceBill", map[string]string{"BillingCycle": billingCycle, "InstanceID": instanceID, "Granularity": "MONTHLY"})
-	if err != nil {
-		return balance, 0, currency, err
+	params := map[string]string{
+		"BillingCycle": billingCycle,
+		"InstanceID":   instanceID,
+		"Granularity":  "MONTHLY",
+		"MaxResults":   "300",
 	}
-	items := mapsAt(billResult, "Data.Items.Item")
 	var total float64
-	for _, item := range items {
-		total += floatValue(item["PretaxAmount"])
+	prevToken := ""
+	for page := 0; page < 50; page++ {
+		billResult, err := bss.Call(ctx, "DescribeInstanceBill", params)
+		if err != nil {
+			return balance, total, currency, err
+		}
+		items := mapsAt(billResult, "Data.Items")
+		if len(items) == 0 {
+			items = mapsAt(billResult, "Data.Items.Item")
+		}
+		for _, item := range items {
+			total += floatValue(item["PretaxAmount"])
+		}
+		data, _ := billResult["Data"].(map[string]any)
+		nextToken := stringValue(data["NextToken"])
+		if nextToken == "" || nextToken == prevToken {
+			break
+		}
+		prevToken = nextToken
+		params["NextToken"] = nextToken
 	}
 	return balance, total, currency, nil
 }
@@ -1073,9 +1270,14 @@ func (s *Service) getSplitItemBillingDetails(ctx context.Context, siteType, bill
 	}, requestedDate)
 }
 
-func (s *Service) getPagedBillingDetails(ctx context.Context, siteType, action string, params map[string]string, fallbackDate string) ([]BillingDetail, error) {
+func (s *Service) getPagedBillingDetails(ctx context.Context, siteType, action string, baseParams map[string]string, fallbackDate string) ([]BillingDetail, error) {
 	bss := s.WithSite(siteType).BSS
+	params := make(map[string]string, len(baseParams)+1)
+	for k, v := range baseParams {
+		params[k] = v
+	}
 	details := make([]BillingDetail, 0)
+	prevToken := ""
 	for page := 0; page < 100; page++ {
 		result, err := bss.Call(ctx, action, params)
 		if err != nil {
@@ -1091,9 +1293,10 @@ func (s *Service) getPagedBillingDetails(ctx context.Context, siteType, action s
 
 		data, _ := result["Data"].(map[string]any)
 		nextToken := stringValue(data["NextToken"])
-		if nextToken == "" {
+		if nextToken == "" || nextToken == prevToken {
 			return sortBillingDetails(details), nil
 		}
+		prevToken = nextToken
 		params["NextToken"] = nextToken
 	}
 	return nil, fmt.Errorf("%s pagination exceeded 100 pages", action)
@@ -1155,7 +1358,7 @@ func billingDetailFromMap(item map[string]any, fallbackInstanceID, fallbackCurre
 	if usage == 0 {
 		usage = floatValue(item["Quantity"])
 	}
-	date := billingDate(firstString(item, "BillingDate", "BillingDateString", "Date"))
+	date := billingDate(firstString(item, "SplitBillingDate", "BillingDate", "BillingDateString", "Date"))
 	if date == "" {
 		date = fallbackDate
 	}
@@ -1209,7 +1412,10 @@ func (s *Service) GetAccountBalance(ctx context.Context, siteType string) (float
 	if err != nil {
 		return 0, "", err
 	}
-	data, _ := result["Data"].(map[string]any)
+	data, ok := result["Data"].(map[string]any)
+	if !ok || data == nil {
+		return 0, "", fmt.Errorf("余额接口未返回 Data 数据")
+	}
 	currency := stringValue(data["Currency"])
 	if currency == "" {
 		currency = billingCurrency(siteType)
@@ -1260,7 +1466,8 @@ func billOverviewSummary(result map[string]any, siteType string) (*BillOverviewS
 		currency = billingCurrency(siteType)
 	}
 	amount := func(raw any) (float64, error) {
-		n, err := strconv.ParseFloat(strings.TrimSpace(stringValue(raw)), 64)
+		clean := strings.ReplaceAll(strings.TrimSpace(stringValue(raw)), ",", "")
+		n, err := strconv.ParseFloat(clean, 64)
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return 0, fmt.Errorf("账单金额无效")
 		}
@@ -1428,9 +1635,11 @@ func (s *Service) trafficWindow(ctx context.Context, instanceID, publicIP string
 		return 0, startMS, 0, "", nil
 	}
 	type candidate struct{ name, dimensions string }
-	candidates := []candidate{{"InternetOutRate", `{"instanceId":"` + instanceID + `"}`}}
+	dim1, _ := json.Marshal(map[string]string{"instanceId": instanceID})
+	candidates := []candidate{{"InternetOutRate", string(dim1)}}
 	if publicIP != "" {
-		candidates = append([]candidate{{"VPC_PublicIP_InternetOutRate", `{"instanceId":"` + instanceID + `","ip":"` + publicIP + `"}`}}, candidates...)
+		dim2, _ := json.Marshal(map[string]string{"instanceId": instanceID, "ip": publicIP})
+		candidates = append([]candidate{{"VPC_PublicIP_InternetOutRate", string(dim2)}}, candidates...)
 	}
 	var lastErr error
 	var best float64
@@ -1438,20 +1647,39 @@ func (s *Service) trafficWindow(ctx context.Context, instanceID, publicIP string
 	var points int
 	var name string
 	for _, c := range candidates {
-		result, err := s.CMS.Call(ctx, "DescribeMetricList", map[string]string{
-			"Namespace": "acs_ecs_dashboard", "MetricName": c.name, "Period": strconv.FormatInt(period, 10),
-			"StartTime": strconv.FormatInt(startMS, 10), "EndTime": strconv.FormatInt(endMS, 10), "Dimensions": c.dimensions, "Length": length,
-		})
-		if err != nil {
-			lastErr = err
+		allPoints := make([]map[string]any, 0)
+		nextToken := ""
+		var candErr error
+		for page := 0; page < 10; page++ {
+			params := map[string]string{
+				"Namespace": "acs_ecs_dashboard", "MetricName": c.name, "Period": strconv.FormatInt(period, 10),
+				"StartTime": strconv.FormatInt(startMS, 10), "EndTime": strconv.FormatInt(endMS, 10), "Dimensions": c.dimensions, "Length": length,
+			}
+			if nextToken != "" {
+				params["NextToken"] = nextToken
+			}
+			result, err := s.CMS.Call(ctx, "DescribeMetricList", params)
+			if err != nil {
+				candErr = err
+				break
+			}
+			data, err := metricPoints(result["Datapoints"])
+			if err != nil {
+				candErr = err
+				break
+			}
+			allPoints = append(allPoints, data...)
+			nt := firstString(result, "NextToken")
+			if nt == "" || nt == nextToken {
+				break
+			}
+			nextToken = nt
+		}
+		if candErr != nil && len(allPoints) == 0 {
+			lastErr = candErr
 			continue
 		}
-		data, err := metricPoints(result["Datapoints"])
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		total, at, n, err := metricTotal(data, startMS, endMS, period)
+		total, at, n, err := metricTotal(allPoints, startMS, endMS, period)
 		if err != nil {
 			lastErr = err
 			continue
@@ -1507,8 +1735,11 @@ func floatValue(value any) float64 {
 		return v
 	case int:
 		return float64(v)
+	case int64:
+		return float64(v)
 	case string:
-		n, _ := strconv.ParseFloat(v, 64)
+		clean := strings.ReplaceAll(strings.TrimSpace(v), ",", "")
+		n, _ := strconv.ParseFloat(clean, 64)
 		return n
 	}
 	return 0
@@ -1910,6 +2141,9 @@ func instanceFromMap(m map[string]any) Instance {
 			}
 		}
 	}
+	chargeType := firstString(m, "InstanceChargeType")
+	expiredTime := normalizeAliyunExpiredTime(firstString(m, "ExpiredTime"), chargeType)
+	autoReleaseTime := normalizeAliyunTime(firstString(m, "AutoReleaseTime"))
 	return Instance{Charge: charge, Allocation: alloc, Reclaim: reclaim,
 		ID:                 stringValue(m["InstanceId"]),
 		Name:               stringValue(m["InstanceName"]),
@@ -1917,9 +2151,10 @@ func instanceFromMap(m map[string]any) Instance {
 		PublicIP:           publicIP,
 		PrivateIP:          privateIP,
 		InstanceType:       firstString(m, "InstanceType", "InstanceTypeId"),
-		InstanceChargeType: firstString(m, "InstanceChargeType"),
+		InstanceChargeType: chargeType,
 		SpotStrategy:       firstString(m, "SpotStrategy"),
 		SpotPriceLimit:     floatValue(m["SpotPriceLimit"]),
+		SpotDuration:       firstInt(m, "SpotDuration"),
 		VPCID:              vpcID,
 		VSwitchID:          vswitchID,
 		SecurityGroupID:    sgID,
@@ -1929,7 +2164,50 @@ func instanceFromMap(m map[string]any) Instance {
 		OSName:             firstString(m, "OSName", "OSNameEn", "OSNameZh"),
 		StoppedMode:        firstString(m, "StoppedMode"),
 		InternetBandwidth:  firstInt(m, "InternetMaxBandwidthOut"),
+		ExpiredTime:        expiredTime,
+		AutoReleaseTime:    autoReleaseTime,
+		DeletionProtection: boolField(m["DeletionProtection"]),
 	}
+}
+
+// ParseAliyunTime parses Alibaba Cloud ISO 8601 timestamps both with and without seconds.
+func ParseAliyunTime(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339,
+		"2006-01-02T15:04Z",
+		"2006-01-02T15:04:05Z",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func normalizeAliyunTime(raw string) string {
+	t, ok := ParseAliyunTime(raw)
+	if !ok {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func normalizeAliyunExpiredTime(raw, chargeType string) string {
+	// Alibaba Cloud returns sentinel "2099-12-31T15:59Z" for PostPaid instances.
+	if !strings.EqualFold(strings.TrimSpace(chargeType), "PrePaid") {
+		return ""
+	}
+	t, ok := ParseAliyunTime(raw)
+	if !ok || t.Year() >= 2099 {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func firstIP(root map[string]any, keys ...string) string {

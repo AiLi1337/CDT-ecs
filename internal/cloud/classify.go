@@ -9,10 +9,18 @@ import (
 )
 
 func (s *Service) OwnerID(ctx context.Context) (string, error) {
+	if s == nil || s.ECS == nil {
+		return "", fmt.Errorf("cloud client is not configured")
+	}
 	rpc := *s.ECS
 	rpc.Product = "Sts"
 	rpc.Version = "2015-04-01"
-	rpc.Endpoint = "https://sts.aliyuncs.com/"
+	rpc.initErr = nil
+	rpc.defaultPrefix = ""
+	if !s.ECS.hasCustomEndpoint() {
+		rpc.Endpoint = "https://sts.aliyuncs.com/"
+		rpc.defaultEndpoint = rpc.Endpoint
+	}
 	data, err := rpc.Call(ctx, "GetCallerIdentity", nil)
 	if err != nil {
 		return "", err
@@ -103,23 +111,24 @@ func modeLabel(prefix, charge string) string {
 }
 func (b BillingDetail) Category() string {
 	s := strings.ToLower(strings.Join([]string{b.ProductCode, b.ProductName, b.ProductDetail, b.BillingItemCode, b.BillingItem, b.ResourceType}, " "))
+	costLower := strings.ToLower(b.CostType)
 	switch {
-	case strings.Contains(s, "cdt") || strings.Contains(s, "云数据传输") || strings.Contains(s, "internet_traffic"):
-		if strings.Contains(s, "inter_region") || strings.Contains(s, "跨地域") || strings.Contains(s, "cdtir") {
+	case strings.Contains(s, "cdt") || strings.Contains(s, "云数据传输") || strings.Contains(s, "cloud data transfer") || strings.Contains(s, "internet_traffic"):
+		if strings.Contains(s, "inter_region") || strings.Contains(s, "inter-region") || strings.Contains(s, "跨地域") || strings.Contains(s, "cdtir") {
 			return "CDT 跨地域"
 		}
-		if strings.Contains(b.CostType, "免费额度") || strings.Contains(s, "月度免费公网流量") {
+		if strings.Contains(b.CostType, "免费额度") || strings.Contains(costLower, "free") || strings.Contains(s, "月度免费公网流量") || strings.Contains(s, "monthly free internet traffic") || strings.Contains(s, "free internet traffic") {
 			return "CDT 免费"
 		}
 		if b.Amount > 0 || b.CostType == "云资源按量费用" {
 			return "CDT 公网付费"
 		}
 		return "CDT 待核对"
-	case strings.Contains(s, "disk") || strings.Contains(s, "云盘") || strings.Contains(s, "系统盘"):
+	case strings.Contains(s, "disk") || strings.Contains(s, "云盘") || strings.Contains(s, "系统盘") || strings.Contains(s, "snapshot") || strings.Contains(s, "快照"):
 		return "云盘"
-	case strings.Contains(s, "eip") || strings.Contains(s, "弹性公网"):
+	case strings.Contains(s, "eip") || strings.Contains(s, "弹性公网") || strings.Contains(s, "elastic ip"):
 		return "EIP"
-	case strings.Contains(s, "ecs") || strings.Contains(s, "云服务器"):
+	case strings.Contains(s, "ecs") || strings.Contains(s, "云服务器") || strings.Contains(s, "elastic compute"):
 		return "ECS"
 	}
 	return "其他"

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/clawpai/CDT-ecs/internal/app"
 )
 
 // AccountTester checks access without changing cloud resources.
@@ -120,7 +122,8 @@ func (s *Service) TestAccount(parent context.Context, region, siteType string) A
 		metricParams["Dimensions"] = string(dimensions)
 	}
 	bss := s.WithSite(siteType).BSS
-	cycle := time.Now().Format("2006-01")
+	billingNow := app.BillingNow(time.Now())
+	cycle := billingNow.Format("2006-01")
 	probes := []probe{
 		{index: 1, client: s.CMS, action: "DescribeMetricList", params: metricParams},
 		{index: 2, client: s.CDT, action: "ListCdtInternetTraffic"},
@@ -129,7 +132,7 @@ func (s *Service) TestAccount(parent context.Context, region, siteType string) A
 		{index: 11, client: bss, action: "QueryAccountBalance"},
 		{index: 12, client: bss, action: "QueryBillOverview", params: map[string]string{"BillingCycle": cycle}},
 		{index: 13, client: bss, action: "DescribeInstanceBill", params: map[string]string{"BillingCycle": cycle, "Granularity": "MONTHLY", "MaxResults": "1"}},
-		{index: 14, client: bss, action: "DescribeSplitItemBill", params: map[string]string{"BillingCycle": cycle, "BillingDate": time.Now().Format("2006-01-02"), "Granularity": "DAILY", "MaxResults": "1"}},
+		{index: 14, client: bss, action: "DescribeSplitItemBill", params: map[string]string{"BillingCycle": cycle, "BillingDate": billingNow.Format("2006-01-02"), "Granularity": "DAILY", "MaxResults": "1"}},
 	}
 	for i, action := range []string{"StartInstance", "StopInstance", "DeleteInstance"} {
 		index := 4 + i
@@ -238,11 +241,16 @@ func applyPermissionError(check *PermissionCheck, err error) {
 	}
 	code := strings.ToLower(apiErr.Code)
 	message := strings.ToLower(apiErr.Message)
+	if IsSiteMismatchError(err) {
+		check.Status, check.Message = "unavailable", "账号归属站点（中国站/国际站）与所选站点不匹配，请检查账号站点设置"
+		return
+	}
 	explicitForbidden := code == "forbidden" && (strings.Contains(message, "permission") || strings.Contains(message, "not authorized") || strings.Contains(message, "unauthorized") || strings.Contains(message, "access denied") || strings.Contains(message, "ram policy") || strings.Contains(message, "ram user"))
 	if explicitForbidden || code == "forbidden.ram" || strings.HasPrefix(code, "forbidden.ram.") ||
+		code == "forbidden.subuser" || code == "forbidden.unauthorized" ||
 		code == "nopermission" || strings.HasPrefix(code, "forbidden.nopermission") ||
 		code == "accessdenied" || strings.HasPrefix(code, "forbidden.accessdenied") ||
-		code == "unauthorized" || code == "unauthorizedoperation" {
+		code == "notauthorized" || code == "unauthorized" || code == "unauthorizedoperation" {
 		check.Status, check.Message = "missing", "缺少此操作权限，请添加对应权限；如已添加，请检查是否限制了区域或实例"
 		return
 	}

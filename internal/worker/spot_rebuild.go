@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -95,6 +96,13 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 	if tpl.PublicIPMode != "eip" && tpl.Bandwidth > 100 {
 		return fmt.Errorf("普通公网新建带宽超过文档上限，未修改原配置，请核对模板")
 	}
+	// Guard against accidentally launching a non-Spot PayAsYouGo instance from a Spot template.
+	if strings.EqualFold(strings.TrimSpace(tpl.SpotStrategy), "NoSpot") {
+		return fmt.Errorf("抢占式重建模板禁止使用 NoSpot（按量非抢占）策略")
+	}
+	if strings.TrimSpace(tpl.SpotStrategy) == "" {
+		tpl.SpotStrategy = "SpotAsPriceGo"
+	}
 
 	// Build candidate instance types queue: primary type first, then configured fallbacks (F8).
 	candidateTypes := []string{strings.TrimSpace(tpl.InstanceType)}
@@ -110,8 +118,9 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 	}
 	imageID := tpl.ImageID
 	if imageID == "" {
+		arch := inferArchFromInstanceType(candidateTypes[0])
 		if preflight, ok := client.(cloud.PreflightClient); ok {
-			if imgs, iErr := preflight.DescribeImagesForArchitecture(ctx, region, tpl.OSKey, ""); iErr == nil && len(imgs) > 0 {
+			if imgs, iErr := preflight.DescribeImagesForArchitecture(ctx, region, tpl.OSKey, arch); iErr == nil && len(imgs) > 0 {
 				imageID = stringOr(imgs[0], "ImageId", stringOr(imgs[0], "imageId", ""))
 			}
 		}
@@ -172,6 +181,38 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 				}
 			}
 		}
+		// Prefer cheapest in-stock zone via real-time Spot Price Radar when available.
+		if svc, ok := client.(*cloud.Service); ok && len(zones) > 1 {
+			pCtx, pCancel := context.WithTimeout(ctx, 8*time.Second)
+			osType := "linux"
+			if strings.Contains(strings.ToLower(tpl.OSKey), "win") {
+				osType = "windows"
+			}
+			if quotes, qErr := svc.DescribeSpotPriceHistory(pCtx, region, candType, "", osType, tpl.SpotDuration); qErr == nil && len(quotes) > 0 {
+				type spotSample struct {
+					price float64
+					ts    string
+				}
+				latestByZone := map[string]spotSample{}
+				for _, q := range quotes {
+					if q.SpotPrice <= 0 || q.ZoneID == "" {
+						continue
+					}
+					if cur, exists := latestByZone[q.ZoneID]; !exists || q.Timestamp >= cur.ts {
+						latestByZone[q.ZoneID] = spotSample{price: q.SpotPrice, ts: q.Timestamp}
+					}
+				}
+				sort.SliceStable(zones, func(i, j int) bool {
+					pi, oki := latestByZone[zones[i]]
+					pj, okj := latestByZone[zones[j]]
+					if oki && okj {
+						return pi.price < pj.price
+					}
+					return oki && !okj
+				})
+			}
+			pCancel()
+		}
 		for i, zid := range zones {
 			if i >= 2 && candType != candidateTypes[0] {
 				break
@@ -202,6 +243,15 @@ func (w *Worker) rebuildSpot(ctx context.Context, job *store.Job) error {
 		// Only reuse template's VSwitch if attempting the template's original zone.
 		if tpl.ZoneID != "" && zoneID != tpl.ZoneID {
 			vswitchID = ""
+		}
+		// If template already has a VPC + SG, reuse them on fallback zones by finding or
+		// creating a VSwitch inside the same VPC instead of burning extra VPC quota!
+		if vpcID != "" && sgID != "" && vswitchID == "" {
+			if svc, ok := client.(*cloud.Service); ok {
+				if fbVS, vsErr := svc.EnsureVSwitchInVPC(ctx, region, vpcID, zoneID); vsErr == nil && fbVS != "" {
+					vswitchID = fbVS
+				}
+			}
 		}
 		if vpcID == "" || vswitchID == "" || sgID == "" {
 			if cachedNet, ok := createdByZone[zoneID]; ok && cachedNet.ready {
@@ -423,4 +473,14 @@ func generateSpotPassword() string {
 	var raw [12]byte
 	_, _ = rand.Read(raw[:])
 	return base64.RawURLEncoding.EncodeToString(raw[:]) + "Aa1!"
+}
+
+func inferArchFromInstanceType(instType string) string {
+	lower := strings.ToLower(strings.TrimSpace(instType))
+	for _, armPrefix := range []string{"ecs.g8y.", "ecs.c8y.", "ecs.r8y.", "ecs.g6r.", "ecs.c6r.", "ecs.g8m."} {
+		if strings.HasPrefix(lower, armPrefix) {
+			return "arm64"
+		}
+	}
+	return "x86_64"
 }

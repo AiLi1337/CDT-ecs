@@ -276,11 +276,11 @@ func (w *Worker) reconcileOneRotationWithOptions(ctx context.Context, rg app.Rot
 	}
 
 	preHealthEligible := eligible
-	healthFailedID := w.healthFailedAccountID(rg.ID, now)
-	if healthFailedID > 0 && len(eligible) > 1 {
+	healthFailedMap := w.healthFailedAccountIDs(rg.ID, now)
+	if len(healthFailedMap) > 0 && len(eligible) > 1 {
 		filtered := make([]app.Account, 0, len(eligible))
 		for _, a := range eligible {
-			if a.ID != healthFailedID {
+			if _, excluded := healthFailedMap[a.ID]; !excluded {
 				filtered = append(filtered, a)
 			}
 		}

@@ -107,6 +107,9 @@ type Account struct {
 	IsDeleted                int
 	PreferredStopMode        string
 	SortOrder                int
+	ExpiredTime              string
+	AutoReleaseTime          string
+	DeletionProtection       bool
 }
 
 type KeepaliveRule struct {
@@ -228,8 +231,44 @@ type TrafficProbe struct {
 	Source                 string  `json:"source"`
 	LastReportAt           int64   `json:"lastReportAt"`
 	Online                 bool    `json:"online"`
+	OfflineAlertedAt       int64   `json:"offlineAlertedAt,omitempty"`
+	CPUPct                 float64 `json:"cpuPct"`
+	MemPct                 float64 `json:"memPct"`
+	DiskPct                float64 `json:"diskPct"`
+	Load1                  float64 `json:"load1"`
+	UptimeSec              int64   `json:"uptimeSec"`
 	CreatedAt              int64   `json:"createdAt"`
 	UpdatedAt              int64   `json:"updatedAt"`
+}
+
+type SGTempRule struct {
+	ID              int64  `json:"id"`
+	AccountID       int64  `json:"accountId"`
+	RegionID        string `json:"regionId"`
+	SecurityGroupID string `json:"securityGroupId"`
+	RuleID          string `json:"ruleId"`
+	Direction       string `json:"direction"`
+	IPProtocol      string `json:"ipProtocol"`
+	PortRange       string `json:"portRange"`
+	CIDR            string `json:"cidr"`
+	DDNSDomain      string `json:"ddnsDomain,omitempty"`
+	Description     string `json:"description,omitempty"`
+	ExpiresAt       int64  `json:"expiresAt"` // 0 = DDNS persistent sync rule
+	LastSyncedAt    int64  `json:"lastSyncedAt,omitempty"`
+	CreatedAt       int64  `json:"createdAt"`
+}
+
+type BackupPreview struct {
+	Valid             bool           `json:"valid"`
+	ArchiveBytes      int64          `json:"archiveBytes"`
+	ArchiveSHA256     string         `json:"archiveSha256"`
+	CreatedAt         string         `json:"createdAt,omitempty"`
+	AppVersion        string         `json:"appVersion,omitempty"`
+	KeyMatchesCurrent bool           `json:"keyMatchesCurrent"`
+	BackupCounts      map[string]int `json:"backupCounts"`
+	CurrentCounts     map[string]int `json:"currentCounts"`
+	Logos             []string       `json:"logos,omitempty"`
+	Warnings          []string       `json:"warnings,omitempty"`
 }
 
 type SpotTemplate struct {

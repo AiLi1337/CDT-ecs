@@ -121,7 +121,15 @@
     reconcile_offset: 0,
     public_url: '',
     enable_billing: false,
-    AppBrand: { name: 'ECS 控制台', logo_url: '' },
+    auto_orphan_audit: false,
+    probe_offline_seconds: 600,
+    alert_dedup_seconds: 0,
+    alert_storm_threshold: 3,
+    cloud_assistant_enabled: false,
+    eip_verify_port: 0,
+    eip_verify_proto: 'tcp',
+    bill_spike_pct: 200,
+    AppBrand: { name: 'ECS 控制台', logo_url: '', logo_preset: 'umaru' },
     Ddns: { alidns:{id:'',secret:''},dnspod:{id:'',secret:''},huawei:{id:'',secret:''},enabled: false, provider: 'cloudflare', domain: '', cloudflare: { zone_id: '', token: '', proxied: false } },
     Notification: {
       email_enabled: true, email: '', host: '', port: 465, username: '', password: '', secure: 'ssl',
@@ -193,7 +201,7 @@
       const passwordLoginEnabled = ref(true);
       const passkeyEnabled = ref(false);
       const passkeySupported = ref(typeof window.PublicKeyCredential !== 'undefined');
-      const brand = reactive({ name: 'ECS 控制台', logo_url: '' });
+      const brand = reactive({ name: 'ECS 控制台', logo_url: '', logo_preset: 'umaru' });
       const loginPassword = ref('');
       const loginBusy = ref(false);
       const loginError = ref('');
@@ -226,7 +234,7 @@
         if(!privacy.value)return;
         const el=e.target.closest('button,input,select,textarea');
         if(!el||el.closest('.mask-switch,.identity,.primary,.mobile-dock,.settings-pill,.theme-control,.style-switcher-wrap,.theme-studio-card,.safe-export,[data-share-safe]'))return;
-        if(el.matches('.ip')||el.closest('.ip')){
+        if(el.matches('.ip,.domain-chip,.copy-tag,.copy-domain')||el.closest('.ip,.domain-chip,.copy-tag,.copy-domain')){
           e.preventDefault();e.stopPropagation();return;
         }
         if(!window.confirm('此操作需要退出打码，会显示账号和 IP。继续吗？')){
@@ -315,15 +323,61 @@
       const localGif=ref(localStorage.getItem('ecs_local_logo_gif')||'');
       const gifSelected=ref(localStorage.getItem('ecs_logo_source')==='gif' && !!localGif.value);
       const displayedLogo=computed(()=>{
-        const fallbackLogo = uiStyle.value === 'classic' ? logo(logoChoice.value) : currentThemeMeta.value.logo;
+        const fallbackLogo = logo(logoChoice.value);
         if(!privacy.value && gifSelected.value)return allowMotion.value?localGif.value:fallbackLogo;
         return !privacy.value && brand.logo_url ? brand.logo_url : fallbackLogo;
       });
+      const syncFavicon = () => {
+        const customHref = (!privacy.value && brand.logo_url) ? brand.logo_url : '';
+        const href = customHref || logo(logoChoice.value);
+        const lower = href.split('?')[0].toLowerCase();
+        const mime = lower.endsWith('.webp') ? 'image/webp' : lower.endsWith('.svg') ? 'image/svg+xml' : lower.endsWith('.png') ? 'image/png' : (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) ? 'image/jpeg' : lower.endsWith('.ico') ? 'image/x-icon' : '';
+        const icoEl = document.getElementById('app-favicon-ico');
+        if (icoEl) {
+          if (!customHref && logoChoice.value === 'umaru') {
+            icoEl.href = '/favicon.ico';
+            icoEl.type = 'image/x-icon';
+          } else {
+            icoEl.href = href;
+            icoEl.type = mime;
+          }
+        }
+        const iconEl = document.getElementById('app-favicon');
+        if (iconEl) {
+          iconEl.href = href;
+          iconEl.type = mime;
+        }
+        const touchEl = document.getElementById('app-touch-icon');
+        if (touchEl) touchEl.href = href;
+      };
+      watch([displayedLogo, privacy, logoChoice], syncFavicon, { immediate: true });
       const useGif=value=>{
         gifSelected.value=value;
         localStorage.setItem('ecs_logo_source',value?'gif':'static');
       };
-      const selectPortrait=id=>{logoChoice.value=id;useGif(false)};
+      const selectPortrait = async (id) => {
+        const valid = logos.some((l) => l.id === id) ? id : 'umaru';
+        const hadDirty = settingsDirty.value;
+        const clearingCustom = !!brand.logo_url;
+        logoChoice.value = valid;
+        brand.logo_preset = valid;
+        if (config.value.AppBrand) config.value.AppBrand.logo_preset = valid;
+        if (clearingCustom) {
+          brand.logo_url = '';
+          if (config.value.AppBrand) config.value.AppBrand.logo_url = '';
+        }
+        useGif(false);
+        if (loggedIn.value) {
+          try {
+            await API.postJSON('save_logo_preset', { preset: valid, clearCustom: clearingCustom });
+            if (!hadDirty) configBaseline.value = API.buildSettingsSnapshot(config.value);
+            const meta = logos.find((l) => l.id === valid);
+            notifyToast(`全局默认 Logo 与网站图标已设为「${meta ? meta.label : valid}」`, 'success', 2200);
+          } catch (err) {
+            notifyToast(err.message || '保存全局 Logo 失败', 'error');
+          }
+        }
+      };
       const importLogoGif=async event=>{
         const file=event.target.files?.[0];
         event.target.value='';
@@ -353,10 +407,6 @@
         localStorage.removeItem('ecs_local_logo_gif');
       };
       watch(logoChoice,id=>localStorage.setItem('ecs_logo_style',id));
-      watch([logoChoice, uiStyle],([id, style])=>{
-        const iconLink = document.querySelector('link[rel="icon"]');
-        if (iconLink) iconLink.href = style === 'classic' ? logo(id) : currentThemeMeta.value.logo;
-      },{immediate:true});
       const shortcutKey = /Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
       const themeText = computed(()=>({dark:'深色',light:'浅色',system:'跟随系统'})[themeMode.value]);
       const pageTitle=computed(()=>({dashboard:'流量总览',accounts:'账号与费用',rotation:'自动化',logs:'运行日志',settings:'设置',instances:'实例管理',about:'版本信息'})[activeTab.value]);
@@ -499,6 +549,9 @@
         drawerInstId.value = inst.id;
         drawerChartRange.value = '24h';
         drawerOpen.value = true;
+        drawerMetrics.data = null;
+        drawerMetrics.error = '';
+        loadInstanceMetrics(inst, false);
         drawerHistoryLoading.value = true;
         drawerHistory.history_24h = [];
         drawerHistory.history_30d = [];
@@ -721,7 +774,7 @@
       };
 
       const copyText = async (text, label = '已复制到剪贴板') => {
-        if (!text) return;
+        if (privacy.value || !text) return;
         try {
           await navigator.clipboard.writeText(String(text));
           notifyToast(label, 'success', 2200);
@@ -766,6 +819,10 @@
         }
         brand.name = merged.AppBrand.name || 'ECS 控制台';
         brand.logo_url = merged.AppBrand.logo_url || '';
+        if (merged.AppBrand.logo_preset && logos.some(l => l.id === merged.AppBrand.logo_preset)) {
+          brand.logo_preset = merged.AppBrand.logo_preset;
+          logoChoice.value = merged.AppBrand.logo_preset;
+        }
 
       };
 
@@ -904,6 +961,17 @@
         editingPasskeyName.value = '';
         Object.assign(orphanAudit, { scanning: false, scannedAt: 0, items: [], wasteByCurrency: {}, warnings: [], error: '', cleaningKey: '' });
         Object.assign(dnsTestState, { busy: false, ok: false, message: '' });
+        backupState.preview = null;
+        Object.assign(drawerMetrics, { loading: false, data: null, error: '', calibrating: false });
+        Object.assign(accountAssets, { loading: false, loaded: false, groups: [], prepaidEcs: [], error: '' });
+        Object.assign(batchAudit, { open: false, running: false, passed: 0, total: 0, results: [] });
+        Object.assign(budgetSim, { open: false, loading: false, title: '', data: null, error: '' });
+        Object.assign(priceQuote, { loading: false, data: null, error: '' });
+        Object.assign(spotRadar, { loading: false, items: [], error: '' });
+        Object.assign(sgModal, { open: false, inst: null, loading: false, busy: false, sgId: '', clientIp: '', rules: [] });
+        Object.assign(opsModal, { open: false, inst: null, instId: 0, busy: false, loadingSnaps: false, disks: [], snapshots: [] });
+        Object.assign(caModal, { open: false, inst: null, loading: false, running: '', status: null, output: null, error: '' });
+        for (const k of Object.keys(dnsVerifyMap)) delete dnsVerifyMap[k];
         selectedInstanceIds.value = [];
         closeAllModals();
       };
@@ -1803,6 +1871,8 @@
         }
         createModal.consumed=false;
         createModal.step = 1;
+        priceQuote.data = null; priceQuote.error = '';
+        spotRadar.items = []; spotRadar.error = '';
         createModal.previewId = '';
         createModal.previewSummary = null;
         createModal.previewWarnings = [];
@@ -1942,6 +2012,7 @@
         }
       });
       const openSpotModalForInstance = (inst) => {
+        spotRadar.items = []; spotRadar.error = '';
         const existing = spotTemplates.value.find((t) => t.accountId === inst.id || (t.instanceId && t.instanceId === inst.instanceId));
         if (existing) {
           Object.assign(spotModal.form, { ...existing, fallbackInstanceTypesText: (existing.fallbackInstanceTypes || []).join(', '), loginPassword: '' });
@@ -3201,6 +3272,7 @@
           sim.result=null;
           brand.name = config.value.AppBrand?.name || 'ECS 控制台';
           brand.logo_url = config.value.AppBrand?.logo_url || '';
+          brand.logo_preset = config.value.AppBrand?.logo_preset || logoChoice.value || 'umaru';
 
         } catch (err) {
           notifyToast(err.message, 'error');
@@ -3326,7 +3398,420 @@
       };
 
       const backupCurrentPassword = ref('');
-      const backupState = reactive({ exportPassword: '', restorePassword: '', restoreFile: null, busy: false });
+      const backupState = reactive({ exportPassword: '', restorePassword: '', restoreFile: null, busy: false, previewing: false, preview: null });
+      const previewBackupFile = async () => {
+        if (!backupState.restoreFile) { notifyToast('请先选择 .ecsbkp 备份文件', 'warning'); return; }
+        if ((backupState.restorePassword || '').length < 8) { notifyToast('请输入备份密码（至少 8 位）', 'warning'); return; }
+        backupState.previewing = true;
+        backupState.preview = null;
+        try {
+          const fd = new FormData();
+          fd.append('backup', backupState.restoreFile);
+          fd.append('password', backupState.restorePassword);
+          const res = await API.postForm('preview_backup', fd);
+          backupState.preview = res.data || null;
+          notifyToast('备份预检通过，请核对快照内容后再确认恢复', 'success');
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          backupState.previewing = false;
+        }
+      };
+
+      // --- v3 Operational & Cloud-Verified Modules (A1–A7, B1–B7) ---
+      const drawerMetrics = reactive({ loading: false, data: null, error: '', calibrating: false });
+      let metricsSeq = 0;
+      const loadInstanceMetrics = async (inst, forceCms = false) => {
+        if (!inst) return;
+        const targetId = inst.id;
+        const seq = ++metricsSeq;
+        drawerMetrics.loading = true;
+        drawerMetrics.error = '';
+        try {
+          const res = await API.postJSON('get_instance_metrics', { accountId: targetId, forceCms });
+          if (seq === metricsSeq && drawerInstId.value === targetId) {
+            drawerMetrics.data = res.data || null;
+          }
+        } catch (err) {
+          if (seq === metricsSeq && drawerInstId.value === targetId) {
+            drawerMetrics.error = err.message;
+          }
+        } finally {
+          if (seq === metricsSeq) drawerMetrics.loading = false;
+        }
+      };
+      const calibrateProbeNow = async (inst) => {
+        if (!inst) return;
+        drawerMetrics.calibrating = true;
+        try {
+          const res = await API.postJSON('calibrate_probe', { accountId: inst.id });
+          notifyToast(res.message || '探针基准已对齐云端', 'success');
+          await fetchStatusData();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          drawerMetrics.calibrating = false;
+        }
+      };
+
+      const sgModal = reactive({
+        open: false, inst: null, direction: 'ingress', loading: false, busy: false,
+        sgId: '', clientIp: '', rules: [],
+        form: { ipProtocol: 'tcp', portRange: '22', cidr: '', useClientIp: true, ttlMinutes: 60, ddnsDomain: '', description: '' }
+      });
+      const openSGModal = async (inst) => {
+        if (!inst) return;
+        sgModal.inst = inst;
+        sgModal.direction = 'ingress';
+        sgModal.sgId = inst.securityGroupId || '';
+        sgModal.clientIp = '';
+        sgModal.rules = [];
+        sgModal.open = true;
+        await loadSGRules();
+      };
+      const loadSGRules = async () => {
+        if (!sgModal.inst) return;
+        sgModal.loading = true;
+        try {
+          const res = await API.postJSON('get_security_group_rules', { accountId: sgModal.inst.id, direction: sgModal.direction });
+          sgModal.sgId = res.securityGroupId || sgModal.inst.securityGroupId || '';
+          sgModal.clientIp = res.clientIp || '';
+          sgModal.rules = res.rules || [];
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          sgModal.loading = false;
+        }
+      };
+      const addSGRule = async () => {
+        if (!sgModal.inst) return;
+        sgModal.busy = true;
+        try {
+          const ddns = (sgModal.form.ddnsDomain || '').trim();
+          const res = await API.postJSON('add_security_group_rule', {
+            accountId: sgModal.inst.id,
+            direction: sgModal.direction,
+            ipProtocol: sgModal.form.ipProtocol,
+            portRange: sgModal.form.portRange,
+            cidr: sgModal.form.useClientIp ? '' : sgModal.form.cidr,
+            useClientIp: sgModal.form.useClientIp && !ddns,
+            ttlMinutes: ddns ? 0 : (Number(sgModal.form.ttlMinutes) || 0),
+            ddnsDomain: ddns,
+            description: (sgModal.form.description || '').trim()
+          });
+          notifyToast(res.message || '安全组规则已放行', 'success');
+          sgModal.form.description = '';
+          await loadSGRules();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          sgModal.busy = false;
+        }
+      };
+      const revokeSGRule = async (rule) => {
+        if (!sgModal.inst || !rule?.ruleId) return;
+        const ok = await askConfirm({
+          title: '撤销安全组规则',
+          message: `确定撤销 ${rule.ipProtocol} ${rule.portRange} (${rule.cidr}) 规则？撤销后立即生效。`,
+          confirmText: '确认撤销',
+          danger: true
+        });
+        if (!ok.ok) return;
+        sgModal.busy = true;
+        try {
+          await API.postJSON('revoke_security_group_rule', { accountId: sgModal.inst.id, direction: sgModal.direction, ruleId: rule.ruleId });
+          notifyToast('安全组规则已撤销', 'success');
+          await loadSGRules();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          sgModal.busy = false;
+        }
+      };
+
+      const opsModal = reactive({
+        open: false, inst: null, instId: 0, tab: 'attr', busy: false, loadingSnaps: false,
+        disks: [], snapshots: [],
+        attr: { instanceName: '', password: '', deletionProtection: false },
+        release: { afterHours: 6, customTime: '' },
+        snap: { diskId: '', snapshotName: '', retentionDays: 3 },
+        reinstall: { osKey: 'debian_12', password: '', systemDiskSize: 0, confirmInstanceId: '' }
+      });
+      const opsModalInst = computed(() => instances.value.find((x) => x.id === opsModal.instId) || opsModal.inst);
+      const openOpsModal = async (inst, tab = 'attr') => {
+        if (!inst) return;
+        opsModal.inst = inst;
+        opsModal.instId = inst.id;
+        opsModal.tab = tab;
+        opsModal.disks = [];
+        opsModal.snapshots = [];
+        opsModal.snap.diskId = '';
+        opsModal.snap.snapshotName = '';
+        opsModal.attr.instanceName = inst.instanceName || '';
+        opsModal.attr.password = '';
+        opsModal.attr.deletionProtection = !!inst.deletionProtection;
+        opsModal.release.customTime = '';
+        opsModal.reinstall.confirmInstanceId = '';
+        opsModal.reinstall.password = '';
+        opsModal.open = true;
+        if (tab === 'snap') await loadOpsSnapshots();
+      };
+      const saveInstanceAttr = async () => {
+        if (!opsModal.inst) return;
+        opsModal.busy = true;
+        try {
+          const payload = { accountId: opsModal.inst.id, instanceName: opsModal.attr.instanceName, deletionProtection: opsModal.attr.deletionProtection };
+          if (opsModal.attr.password) payload.password = opsModal.attr.password;
+          const res = await API.postJSON('modify_instance_attr', payload);
+          opsModal.attr.password = '';
+          notifyToast(res.message || '实例属性已更新', 'success');
+          await fetchStatusData();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          opsModal.busy = false;
+        }
+      };
+      const saveAutoRelease = async (clear = false) => {
+        if (!opsModal.inst) return;
+        opsModal.busy = true;
+        try {
+          const payload = { accountId: opsModal.inst.id };
+          if (clear) payload.autoReleaseTime = '';
+          else if (opsModal.release.customTime) payload.autoReleaseTime = opsModal.release.customTime;
+          else payload.afterHours = Number(opsModal.release.afterHours) || 6;
+          const res = await API.postJSON('set_auto_release_time', payload);
+          opsModal.release.customTime = res.autoReleaseTime || '';
+          notifyToast(res.message || '定时释放设置已更新', 'success');
+          await fetchStatusData();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          opsModal.busy = false;
+        }
+      };
+      const loadOpsSnapshots = async () => {
+        if (!opsModal.inst) return;
+        opsModal.loadingSnaps = true;
+        try {
+          const res = await API.postJSON('list_instance_snapshots', { accountId: opsModal.inst.id });
+          opsModal.disks = res.disks || [];
+          opsModal.snapshots = res.snapshots || [];
+          if (!opsModal.disks.some((d) => d.diskId === opsModal.snap.diskId)) {
+            opsModal.snap.diskId = opsModal.disks[0]?.diskId || '';
+          }
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          opsModal.loadingSnaps = false;
+        }
+      };
+      const createTempSnapshotNow = async () => {
+        if (!opsModal.inst) return;
+        opsModal.busy = true;
+        try {
+          const res = await API.postJSON('create_temp_snapshot', {
+            accountId: opsModal.inst.id,
+            diskId: opsModal.snap.diskId,
+            snapshotName: opsModal.snap.snapshotName,
+            retentionDays: Number(opsModal.snap.retentionDays) || 3
+          });
+          notifyToast(res.message || '临时自动销毁快照已创建', 'success');
+          opsModal.snap.snapshotName = '';
+          await loadOpsSnapshots();
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          opsModal.busy = false;
+        }
+      };
+      const rollbackSnapshotNow = async (sn) => {
+        if (!opsModal.inst || !sn) return;
+        const ok = await askConfirm({
+          title: '确认回滚云盘快照',
+          message: `确定将云盘 ${sn.sourceDiskId} 回滚至快照 ${sn.snapshotId}？回滚期间云盘当前数据将被覆盖（要求实例已停机）。`,
+          confirmText: '确认回滚',
+          danger: true
+        });
+        if (!ok.ok) return;
+        opsModal.busy = true;
+        try {
+          const res = await API.postJSON('reset_disk_snapshot', { accountId: opsModal.inst.id, diskId: sn.sourceDiskId, snapshotId: sn.snapshotId });
+          notifyToast(res.message || '回滚任务已提交', 'success');
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          opsModal.busy = false;
+        }
+      };
+      const submitReplaceOS = async () => {
+        if (!opsModal.inst) return;
+        opsModal.busy = true;
+        try {
+          const res = await API.postJSON('replace_system_disk', {
+            accountId: opsModal.inst.id,
+            osKey: opsModal.reinstall.osKey,
+            password: opsModal.reinstall.password,
+            systemDiskSize: Number(opsModal.reinstall.systemDiskSize) || 0,
+            confirmInstanceId: opsModal.reinstall.confirmInstanceId
+          });
+          notifyToast(res.message || '重装系统已提交', 'success', 6000);
+          opsModal.reinstall.confirmInstanceId = '';
+          opsModal.reinstall.password = '';
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          opsModal.busy = false;
+        }
+      };
+
+      const caModal = reactive({ open: false, inst: null, loading: false, running: '', status: null, output: null, error: '' });
+      const openCAModal = async (inst) => {
+        if (!inst) return;
+        caModal.inst = inst;
+        caModal.output = null;
+        caModal.status = null;
+        caModal.error = '';
+        caModal.open = true;
+        caModal.loading = true;
+        try {
+          const res = await API.postJSON('cloud_assistant_status', { accountId: inst.id });
+          caModal.status = res;
+        } catch (err) {
+          caModal.error = err.message || '无法查询云助手 Agent 状态';
+          notifyToast(caModal.error, 'error');
+        } finally {
+          caModal.loading = false;
+        }
+      };
+      const runCATemplate = async (template) => {
+        if (!caModal.inst) return;
+        caModal.running = template;
+        caModal.output = null;
+        try {
+          const res = await API.postJSON('cloud_assistant_exec', { accountId: caModal.inst.id, template });
+          caModal.output = res;
+          notifyToast(`云助手「${res.label || template}」已执行完成`, 'success');
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          caModal.running = '';
+        }
+      };
+
+      const priceQuote = reactive({ loading: false, data: null, error: '' });
+      const spotRadar = reactive({ loading: false, items: [], error: '' });
+      const fetchCreatePriceQuote = async () => {
+        priceQuote.loading = true;
+        priceQuote.error = '';
+        try {
+          const f = createModal.form;
+          const res = await API.postJSON('estimate_ecs_price', {
+            accountGroupKey: f.accountGroupKey,
+            regionId: f.regionId || '',
+            zoneId: f.zoneId || '',
+            instanceType: f.instanceType,
+            systemDiskCategory: f.systemDiskCategory,
+            systemDiskSize: f.systemDiskSize,
+            internetMaxBandwidthOut: f.internetMaxBandwidthOut,
+            spotStrategy: f.spotStrategy,
+            spotDuration: f.spotDuration
+          });
+          priceQuote.data = res.data || null;
+        } catch (err) {
+          priceQuote.error = err.message;
+        } finally {
+          priceQuote.loading = false;
+        }
+      };
+      const fetchSpotPriceRadar = async (fromSpotModal = false) => {
+        spotRadar.loading = true;
+        spotRadar.error = '';
+        spotRadar.items = [];
+        try {
+          const f = fromSpotModal ? spotModal.form : createModal.form;
+          const groupKey = fromSpotModal ? (f.groupKey || config.value.Accounts[0]?.groupKey || '') : f.accountGroupKey;
+          const res = await API.postJSON('get_spot_price_radar', {
+            accountGroupKey: groupKey,
+            regionId: f.regionId || '',
+            instanceType: f.instanceType,
+            osKey: f.osKey,
+            spotDuration: f.spotDuration
+          });
+          spotRadar.items = res.data || [];
+          if (!spotRadar.items.length) spotRadar.error = '当前规格在所选地域暂无抢占式历史成交报价';
+        } catch (err) {
+          spotRadar.error = err.message || '抢占价雷达查询失败';
+          notifyToast(spotRadar.error, 'error');
+        } finally {
+          spotRadar.loading = false;
+        }
+      };
+
+      const accountAssets = reactive({ loading: false, loaded: false, groups: [], prepaidEcs: [], error: '' });
+      const loadAccountAssets = async (refresh = false) => {
+        accountAssets.loading = true;
+        accountAssets.error = '';
+        try {
+          const res = await API.postJSON('get_account_assets', { refresh });
+          accountAssets.groups = res.groups || [];
+          accountAssets.prepaidEcs = res.prepaidEcs || [];
+          accountAssets.loaded = true;
+        } catch (err) {
+          accountAssets.error = err.message;
+        } finally {
+          accountAssets.loading = false;
+        }
+      };
+
+      const batchAudit = reactive({ open: false, running: false, passed: 0, total: 0, results: [] });
+      const runBatchAccountTest = async () => {
+        batchAudit.open = true;
+        batchAudit.running = true;
+        batchAudit.results = [];
+        try {
+          const res = await API.postJSON('batch_test_accounts', {});
+          batchAudit.passed = res.passed || 0;
+          batchAudit.total = res.total || 0;
+          batchAudit.results = res.results || [];
+        } catch (err) {
+          notifyToast(err.message, 'error');
+        } finally {
+          batchAudit.running = false;
+        }
+      };
+
+      const budgetSim = reactive({ open: false, loading: false, title: '', data: null, error: '' });
+      const runBudgetSimulation = async (rgOrDraft) => {
+        budgetSim.open = true;
+        budgetSim.loading = true;
+        budgetSim.data = null;
+        budgetSim.error = '';
+        budgetSim.title = rgOrDraft?.name || '预算接力推演';
+        try {
+          const payload = rgOrDraft?.id
+            ? { id: rgOrDraft.id }
+            : { memberIds: wizardModal.form.memberIds, budgetLimit: wizardModal.form.budgetLimit, budgetCurrency: wizardModal.form.budgetCurrency || resolvedWizardCurrency.value };
+          const res = await API.postJSON('simulate_budget_rotation', payload);
+          budgetSim.data = res.data || null;
+        } catch (err) {
+          budgetSim.error = err.message;
+        } finally {
+          budgetSim.loading = false;
+        }
+      };
+
+      const dnsVerifyMap = reactive({});
+      const verifyOneDNSRecord = async (rec) => {
+        if (!rec?.id) return;
+        dnsVerifyMap[rec.id] = { busy: true };
+        try {
+          const res = await API.postJSON('verify_dns_record', { id: rec.id });
+          dnsVerifyMap[rec.id] = { busy: false, ...res.data };
+        } catch (err) {
+          dnsVerifyMap[rec.id] = { busy: false, error: err.message };
+        }
+      };
       const createBackup = async () => {
         if ((backupState.exportPassword || '').length < 8) {
           notifyToast('备份加密密码至少需要 8 个字符', 'warning'); return;
@@ -3379,9 +3864,13 @@
           const fd = new FormData();
           fd.append('backup', backupState.restoreFile);
           fd.append('password', backupState.restorePassword);
+          if (backupState.preview?.archiveSha256) {
+            fd.append('expectedSha256', backupState.preview.archiveSha256);
+          }
           const res = await API.postForm('restore_backup', fd);
           backupState.restorePassword = '';
           backupState.restoreFile = null;
+          backupState.preview = null;
           notifyToast(res.message || '恢复成功，请重新登录', 'success', 6000);
           handleLogoutLocal();
           await refreshAuthCapabilities();
@@ -3395,6 +3884,11 @@
       const closeAllModals = () => {
         bwModal.open = false;
         probeModal.open = false;
+        sgModal.open = false;
+        opsModal.open = false;
+        caModal.open = false;
+        batchAudit.open = false;
+        budgetSim.open = false;
         closeEipModal();
         keepaliveModal.open = false;
         closeCreateModal();
@@ -3497,7 +3991,7 @@
           if (paletteOpen.value) { closePalette(); return; }
           if (confirmDialog.open) { resolveConfirm(false); return; }
           if(tasks.open){tasks.open=false;return}
-          for(const modal of [bwModal,probeModal,keepaliveModal,spotModal,rotationModal,wizardModal,accountModal,billingModal]){
+          for(const modal of [bwModal,probeModal,sgModal,opsModal,caModal,batchAudit,budgetSim,keepaliveModal,spotModal,rotationModal,wizardModal,accountModal,billingModal]){
             if(modal.open){modal.open=false;return}
           }
           if(eipModal.open){closeEipModal();return}
@@ -3525,6 +4019,10 @@
         if (init.brand) {
           brand.name = init.brand.name || 'ECS 控制台';
           brand.logo_url = init.brand.logo_url || '';
+          if (init.brand.logo_preset && logos.some(l => l.id === init.brand.logo_preset)) {
+            brand.logo_preset = init.brand.logo_preset;
+            logoChoice.value = init.brand.logo_preset;
+          }
         }
         return init;
       };
@@ -3635,7 +4133,15 @@
         savingSettings, saveSystemSettings, testingChannel, testNotification, insertWebhookVar, onWebhookPresetChange,
         newKeyForm, createAPIKey, revokeAPIKey, revokeSession, revokeOtherSessions,
         passkeys, passkeyBusy, newPasskeyName, editingPasskeyId, editingPasskeyName, fetchPasskeys, startRenamePasskey, saveRenamePasskey, deletePasskey,
-        uploadLogoFile, backupCurrentPassword, backupState, createBackup, restoreBackup
+        uploadLogoFile, backupCurrentPassword, backupState, previewBackupFile, createBackup, restoreBackup,
+        // v3 features
+        drawerMetrics, loadInstanceMetrics, calibrateProbeNow,
+        sgModal, openSGModal, loadSGRules, addSGRule, revokeSGRule,
+        opsModal, opsModalInst, openOpsModal, saveInstanceAttr, saveAutoRelease, loadOpsSnapshots, createTempSnapshotNow, rollbackSnapshotNow, submitReplaceOS,
+        caModal, openCAModal, runCATemplate,
+        priceQuote, spotRadar, fetchCreatePriceQuote, fetchSpotPriceRadar,
+        accountAssets, loadAccountAssets, batchAudit, runBatchAccountTest,
+        budgetSim, runBudgetSimulation, dnsVerifyMap, verifyOneDNSRecord
       };
     }
   });

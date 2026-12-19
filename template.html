@@ -4,10 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>ECS 控制台</title>
-  <link rel="icon" type="image/webp" href="static/img/umaru-avatar.webp">
-  <link rel="stylesheet" href="static/css/app.css?v=__ASSET_VERSION__-cost5">
+  <link id="app-favicon-ico" rel="icon" href="/favicon.ico" sizes="any">
+  <link id="app-favicon" rel="icon" type="image/webp" href="static/img/umaru-avatar.webp">
+  <link id="app-touch-icon" rel="apple-touch-icon" href="static/img/umaru-avatar.webp">
+  <link rel="stylesheet" href="static/css/app.css?v=__ASSET_VERSION__-cost6">
   <link rel="stylesheet" href="static/css/layout.css?v=__ASSET_VERSION__">
-  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-themes4">
+  <link rel="stylesheet" href="static/css/themes.css?v=__ASSET_VERSION__-themes9">
 </head>
 <body>
 <div id="app" v-cloak :class="{'no-motion':!allowMotion}">
@@ -310,10 +312,10 @@
                 <small v-else>无公网 IP</small>
               </div>
               <div v-if="i.boundDomains?.length" class="filter-wrap" style="gap:4px">
-                <span v-for="(dom,di) in i.boundDomains" :key="dom" class="domain-chip mono">
+                <button v-for="(dom,di) in i.boundDomains" :key="dom" type="button" class="domain-chip mono" :aria-disabled="privacy" :title="privacy ? null : '点击复制域名'" @click.stop="!privacy && copyText(dom,'域名已复制')">
                   <mosaic v-if="privacy" :seed="index+di+15" label="域名已打码"></mosaic>
                   <template v-else>{{dom}}</template>
-                </span>
+                </button>
               </div>
               <div v-if="rowPool(i)?.available" class="stack" style="gap:4px">
                 <div class="row-between text-xs"><span>流量池 {{rowPool(i).used.toFixed(2)}} / {{rowPool(i).max}} GB</span><b>{{formatPct(rowPool(i).percent)}}</b></div>
@@ -353,10 +355,10 @@
                   </button>
                   <div v-if="activeTab==='instances'" class="filter-wrap" style="gap:4px;margin-top:2px">
                     <span :class="ownerBadgeClass(i)">{{ownerBadgeText(i)}}</span>
-                    <span v-for="(dom,di) in (i.boundDomains||[]).slice(0,2)" :key="dom" class="domain-chip mono">
+                    <button v-for="(dom,di) in (i.boundDomains||[]).slice(0,2)" :key="dom" type="button" class="domain-chip mono" :aria-disabled="privacy" :title="privacy ? null : '点击复制域名'" @click.stop="!privacy && copyText(dom,'域名已复制')">
                       <mosaic v-if="privacy" :seed="index+di+19" label="域名已打码"></mosaic>
                       <template v-else>{{dom}}</template>
-                    </span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -455,9 +457,9 @@
                       <span v-if="rg.healthStatus" class="tag" :class="healthStateClass(rg.healthStatus)" :title="privacy ? null : (rg.healthStatus.lastError || '')">
                         {{ healthStateLabel(rg.healthStatus) }}<template v-if="rg.healthStatus.state==='ok' && rg.healthStatus.latencyMs"> {{ rg.healthStatus.latencyMs }}ms</template><template v-else-if="rg.healthStatus.consecutiveFail"> {{ rg.healthStatus.consecutiveFail }}/{{ rg.healthStatus.failThreshold }}</template>
                       </span>
-                      <span v-for="(dom,di) in (rg.boundDomains?.length ? rg.boundDomains : (rg.domainRecord ? [rg.domainRecord] : []))" :key="dom" class="tag tag-spot mono">
+                      <button v-for="(dom,di) in (rg.boundDomains?.length ? rg.boundDomains : (rg.domainRecord ? [rg.domainRecord] : []))" :key="dom" type="button" class="tag tag-spot mono copy-tag" :aria-disabled="privacy" :title="privacy ? null : '点击复制域名'" @click.stop="!privacy && copyText(dom,'域名已复制')">
                         <mosaic v-if="privacy" :seed="ri+di+4" label="隐私内容已打码"></mosaic><template v-else>{{ dom }}</template>
-                      </span>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -551,6 +553,7 @@
                       {{ busyIds['rot-' + rg.id] ? '执行中...' : (rg.mode === 'budget' ? '评估预算' : rg.mode === 'balance' ? '立即均衡' : '立即换班') }}
                     </button>
                     <button v-if="rg.mode==='budget'" class="btn btn-xs" :disabled="busyIds['rot-' + rg.id]" @click="switchRotationNow(rg, 'switch_rotation_group')">手动切机</button>
+                    <button v-if="rg.mode==='budget'" class="btn btn-xs" @click="runBudgetSimulation(rg)"><sticker name="trend"></sticker>预算推演</button>
                     <button v-if="rg.mode==='budget'" class="btn btn-xs" :disabled="refreshingBilling" @click="refreshAllBilling()"><sticker name="sync"></sticker>刷新账单</button>
                     <button v-if="rg.plan?.healthCheck?.enabled" class="btn btn-xs" :disabled="busyIds['hc-' + rg.id]" @click="probeRotationHealthNow(rg)"><sticker name="protect"></sticker>{{ busyIds['hc-' + rg.id] ? '探测中...' : '立即探活' }}</button>
                   </div>
@@ -661,9 +664,12 @@
                 <tbody>
                   <tr v-for="(rec,ri) in dnsRecords" :key="rec.id" :draggable="!privacy && dnsRecords.length>1" @dragstart="onDnsDragStart(rec)" @dragover.prevent @drop="onDnsDrop(rec)">
                     <td class="mono fw-600">
-                      <span v-if="!privacy && dnsRecords.length>1" class="drag-grip">⋮⋮</span>
+                      <span v-if="!privacy && dnsRecords.length>1" class="drag-grip" title="拖拽调整顺序">⋮⋮</span>
                       <mosaic v-if="privacy" :seed="ri+31" label="域名记录已打码"></mosaic>
-                      <template v-else>{{ rec.record }}</template>
+                      <button v-else type="button" class="copy-domain mono fw-600" title="点击复制域名" @click.stop="copyText(rec.record, '域名已复制')">
+                        <span>{{ rec.record }}</span>
+                        <svg class="copy-hint" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                      </button>
                       <span v-if="rec.proxied" class="tag tag-warn" style="margin-left:6px">Proxied</span>
                       <span class="tag tag-muted" style="margin-left:6px">TTL {{ rec.ttl === 1 ? '自动' : ((rec.ttl || 120) + 's') }}</span>
                     </td>
@@ -681,7 +687,8 @@
                     </td>
                     <td class="mono">
                       <mosaic v-if="privacy && rec.lastIp" :seed="ri+35" label="解析 IP 已打码"></mosaic>
-                      <template v-else>{{ rec.lastIp || '—' }}</template>
+                      <button v-else-if="rec.lastIp" type="button" class="copy-domain mono" title="点击复制解析 IP" @click.stop="copyText(rec.lastIp, '解析 IP 已复制')">{{ rec.lastIp }}</button>
+                      <template v-else>—</template>
                     </td>
                     <td>
                       <span class="tag" :class="rec.lastStatus==='ok' ? 'tag-live' : rec.lastStatus==='error' ? 'tag-cutoff' : rec.lastStatus==='held' ? 'tag-warn' : 'tag-muted'">
@@ -692,9 +699,16 @@
                         <mosaic v-if="privacy" :seed="ri+37" label="状态说明已打码"></mosaic>
                         <template v-else>{{ rec.lastError }}</template>
                       </div>
+                      <div v-if="dnsVerifyMap[rec.id] && !dnsVerifyMap[rec.id].busy" class="text-xs" style="margin-top:3px">
+                        <span v-if="dnsVerifyMap[rec.id].error" class="tag tag-cutoff">DoH 校验失败</span>
+                        <span v-else class="tag" :class="dnsVerifyMap[rec.id].propagated ? 'tag-live' : 'tag-warn'">
+                          {{ dnsVerifyMap[rec.id].propagated ? 'DoH 双线一致' : 'DoH 生效中/未匹配' }}{{ !privacy && dnsVerifyMap[rec.id].summary ? (' · ' + dnsVerifyMap[rec.id].summary) : '' }}
+                        </span>
+                      </div>
                     </td>
                     <td style="text-align:right">
                       <div class="row" style="justify-content:flex-end;gap:6px">
+                        <button class="btn btn-xs" :disabled="dnsVerifyMap[rec.id]?.busy" @click="verifyOneDNSRecord(rec)"><sticker name="search"></sticker>{{ dnsVerifyMap[rec.id]?.busy ? '校验中...' : 'DoH 校验' }}</button>
                         <button class="btn btn-xs" @click="editDNSRecord(rec)"><sticker name="edit"></sticker>编辑</button>
                         <button v-if="rec.targetKind" class="btn btn-xs" :disabled="busyIds['dns-'+rec.id]" @click="syncOneDNSRecord(rec)"><sticker name="sync"></sticker>立即同步</button>
                         <button class="btn btn-danger btn-xs" @click="removeDNSRecord(rec)"><sticker name="remove"></sticker>移除</button>
@@ -767,6 +781,7 @@
             <div class="card-head">
             <h2><sticker name="accounts"></sticker>云账号 <small>{{config.Accounts.length}} 组</small></h2>
             <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button v-if="config.Accounts.length" class="btn btn-sm" :disabled="batchAudit.running" @click="runBatchAccountTest"><sticker name="protect"></sticker>{{ batchAudit.running ? '批量体检中...' : '批量权限体检' }}</button>
               <button v-if="billingSummary.enabled" class="btn btn-sm" :disabled="refreshingBilling" @click="refreshAllBilling()"><sticker name="sync"></sticker>{{ refreshingBilling ? '刷新账单中...' : '刷新实时账单' }}</button>
               <button class="btn btn-primary btn-sm" @click="openAccountModal()"><sticker name="add"></sticker>添加账号组</button>
             </div>
@@ -829,6 +844,51 @@
         <section class="bento-card" style="margin-top:14px">
           <div class="card-head bordered">
             <div>
+              <h2 class="card-title"><sticker name="cost"></sticker>代金券、资源包与包年包月到期看板</h2>
+              <p class="card-sub">汇总国际站 / 中国站代金券（试用金）余额、生效资源包额度，以及 14 天内到期的包年包月 ECS 实例预警</p>
+            </div>
+            <button class="btn btn-sm" :disabled="accountAssets.loading || !config.Accounts.length" @click="loadAccountAssets(true)"><sticker name="sync"></sticker>{{ accountAssets.loading ? '查询中...' : '刷新卡券与资源包' }}</button>
+          </div>
+          <div class="card-body stack">
+            <div v-if="accountAssets.error" class="notice notice-warn">{{ privacy ? '查询暂不可用' : accountAssets.error }}</div>
+            <div v-if="!accountAssets.loaded && !accountAssets.loading" class="empty-box" style="padding:18px">
+              点击右上角「刷新卡券与资源包」查看阿里云代金券余额、试用金到期时间与资源包余量。
+            </div>
+            <template v-else-if="accountAssets.loaded">
+              <div v-if="accountAssets.prepaidEcs.length" class="stack" style="gap:6px">
+                <div class="fw-600 text-sm">包年包月 ECS 到期状态</div>
+                <div v-for="ep in accountAssets.prepaidEcs" :key="'ep-'+ep.accountId" class="row-between sub-glass" style="padding:8px 12px">
+                  <div>
+                    <strong><mosaic v-if="privacy" :seed="ep.accountId" label="实例已打码"></mosaic><template v-else>{{ ep.instanceName }} ({{ ep.instanceId }})</template></strong>
+                    <span class="text-xs text-muted" style="margin-left:8px">{{ regionName(ep.regionId) }} · 到期 {{ ep.expiredTime }}</span>
+                  </div>
+                  <span class="tag" :class="ep.daysLeft <= 7 ? 'tag-cutoff' : ep.daysLeft <= 14 ? 'tag-warn' : 'tag-live'">剩余约 {{ ep.daysLeft }} 天</span>
+                </div>
+              </div>
+              <div v-for="ag in accountAssets.groups" :key="'ag-'+ag.groupKey" class="sub-glass stack" style="gap:6px">
+                <div class="row-between">
+                  <strong><mosaic v-if="privacy" :seed="3" label="账号已打码"></mosaic><template v-else>{{ ag.remark }} ({{ ag.siteType === 'international' ? '国际站' : '中国站' }})</template></strong>
+                  <span class="text-xs text-muted">代金券 {{ ag.coupons.length }} 张 · 资源包 {{ ag.packages.length }} 个</span>
+                </div>
+                <div v-for="w in (ag.warnings || [])" :key="w" class="text-xs text-muted">{{ privacy ? '需 BSS 只读权限' : w }}</div>
+                <div v-if="ag.coupons.length" class="filter-wrap" style="gap:6px">
+                  <span v-for="cp in ag.coupons" :key="cp.cashCouponNo" class="tag tag-signal mono">
+                    券余 {{ formatMoneyPrecise(cp.balance, cp.currency || 'USD') }} / {{ formatMoneyPrecise(cp.nominalValue, cp.currency || 'USD') }} · 至 {{ (cp.expiryTime || '').slice(0,10) }}
+                  </span>
+                </div>
+                <div v-if="ag.packages.length" class="filter-wrap" style="gap:6px">
+                  <span v-for="pk in ag.packages" :key="pk.instanceId" class="tag tag-live mono">
+                    {{ privacy ? (pk.packageType || '资源包') : (pk.packageType || pk.instanceId) }} 余 {{ pk.remainingAmount }}/{{ pk.totalAmount }}{{ pk.totalAmountUnit }} · 至 {{ (pk.expiryTime || '').slice(0,10) }}
+                  </span>
+                </div>
+              </div>
+            </template>
+          </div>
+        </section>
+
+        <section class="bento-card" style="margin-top:14px">
+          <div class="card-head bordered">
+            <div>
               <h2 class="card-title"><sticker name="protect"></sticker>云端隐形扣费体检与一键清理</h2>
               <p class="card-sub">自动扫描各账号下的未绑定闲置 EIP（按小时扣保有费）、未挂载独立云盘、非镜像孤儿快照，以及处于 KeepCharging 普通停机仍在扣费的实例</p>
             </div>
@@ -861,13 +921,13 @@
                       <td><span class="tag" :class="it.kind==='idle_eip'||it.kind==='keep_charging_stopped' ? 'tag-cutoff' : 'tag-warn'">{{ ({idle_eip:'闲置 EIP',unattached_disk:'未挂载云盘',old_snapshot:'孤儿快照',keep_charging_stopped:'普通停机扣费'})[it.kind] || it.kind }}</span></td>
                       <td class="mono fw-600"><mosaic v-if="privacy" :seed="idx+41" label="资源已打码"></mosaic><template v-else>{{ it.name }}<div class="text-xs text-muted">{{ it.resourceId }}</div></template></td>
                       <td class="text-xs"><mosaic v-if="privacy" :seed="idx+43" label="账号已打码"></mosaic><template v-else>{{ it.groupRemark }} · {{ it.regionId }}</template></td>
-                      <td class="text-xs text-muted">{{ it.detail }}</td>
+                      <td class="text-xs text-muted"><mosaic v-if="privacy" :seed="idx+45" label="详情已打码"></mosaic><template v-else>{{ it.detail }}</template></td>
                       <td class="mono fw-600">{{ formatMoneyPrecise(it.estMonthlyWaste, it.currency) }}</td>
                       <td style="text-align:right">
                         <button v-if="it.canCleanup" class="btn btn-xs" :class="it.kind==='keep_charging_stopped'?'btn-primary':'btn-danger'" :disabled="orphanAudit.cleaningKey === (it.kind+':'+it.resourceId)" @click="cleanupOrphanItem(it)">
                           {{ orphanAudit.cleaningKey === (it.kind+':'+it.resourceId) ? '处理中...' : it.cleanupLabel }}
                         </button>
-                        <small v-else class="text-muted">{{ it.cleanupBlockedMsg || '暂不支持直接清理' }}</small>
+                        <small v-else class="text-muted">{{ privacy ? '暂不支持直接清理' : (it.cleanupBlockedMsg || '暂不支持直接清理') }}</small>
                       </td>
                     </tr>
                   </tbody>
@@ -992,6 +1052,29 @@
             <div><div class="setting-row-title">阿里云费用中心 (BSS OpenAPI)</div><div class="setting-row-desc">开启后展示账户余额、本月消费、30 天账单明细并支持低余额与月预算熔断。</div></div>
             <label class="switch"><input type="checkbox" v-model="config.enable_billing"><span class="switch-track"></span><span>启用费用中心</span></label>
           </div>
+          <div class="setting-row">
+            <div><div class="setting-row-title">定期隐形扣费自动巡检</div><div class="setting-row-desc">每 3 天及每月 28 日自动扫描未绑定闲置 EIP、独立云盘与普通停机实例，发现浪费即时推送告警。</div></div>
+            <label class="switch"><input type="checkbox" v-model="config.auto_orphan_audit"><span class="switch-track"></span><span>开启定期体检</span></label>
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-row-title">日费用异常突增阈值 (%)</div><div class="setting-row-desc">当日消费达到近 7 日日均消费的该百分比时推送归因告警（默认 200%，附带 Top 计费产品构成）。</div></div>
+            <input class="input mono" type="number" min="120" max="1000" v-model.number="config.bill_spike_pct">
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-row-title">本地探针离线预警阈值 (秒)</div><div class="setting-row-desc">运行中实例的 60 秒本地探针连续超过此时长未上报时推送离线预警（0 关闭，最低 300 秒）。</div></div>
+            <input class="input mono" type="number" min="0" max="86400" v-model.number="config.probe_offline_seconds">
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-row-title">换 EIP 后置端口连通性拨测</div><div class="setting-row-desc">换绑新 EIP 后、切换 DNS 前自动拨测该端口连通性（填 0 关闭，如填 22 或 443）。</div></div>
+            <div class="row" style="gap:6px">
+              <select class="select" style="width:96px" v-model="config.eip_verify_proto"><option value="tcp">TCP</option><option value="http">HTTP</option><option value="https">HTTPS</option></select>
+              <input class="input mono" style="width:110px" type="number" min="0" max="65535" v-model.number="config.eip_verify_port" placeholder="0=关闭">
+            </div>
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-row-title">阿里云助手白名单执行 (Opt-in)</div><div class="setting-row-desc">默认关闭以缩小攻击面。开启后仅允许执行内置 3 条白名单模板（安装/卸载探针、只读主机体检），绝不接受任意 Shell。</div></div>
+            <label class="switch"><input type="checkbox" v-model="config.cloud_assistant_enabled"><span class="switch-track"></span><span>开启云助手白名单</span></label>
+          </div>
         </div>
         <section class="bento-card" v-if="settingsSubTab==='automation' && insights.loaded">
           <div class="card-head bordered"><h2><sticker name="protect"></sticker>监控与试运行</h2><button class="btn btn-primary btn-sm" :disabled="!optionsDirty" @click="saveInsights">保存监控设置</button></div>
@@ -1062,11 +1145,19 @@
         <div v-if="settingsSubTab === 'notify'" class="bento-grid-12 bento-enter">
           <div class="bento-card span-12">
             <div class="card-head">
-              <div><h2 class="card-title">每日汇总推送</h2><p class="card-sub">定时播报实例运行态、CDT 流量消耗及账户余额与本月消费</p></div>
-              <div class="row">
+              <div><h2 class="card-title">每日汇总推送与告警风暴治理</h2><p class="card-sub">定时播报实例运行态、CDT 流量与余额；并发多条积压告警自动折叠为紧急优先汇总，防止消息轰炸</p></div>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
                 <input class="input mono" style="width:130px" type="time" v-model="config.Notification.daily_time">
-                <label class="switch"><input type="checkbox" v-model="config.Notification.daily_enabled"><span class="switch-track"></span><span>启用</span></label>
+                <label class="switch"><input type="checkbox" v-model="config.Notification.daily_enabled"><span class="switch-track"></span><span>启用每日摘要</span></label>
               </div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-row-title">告警风暴合并阈值 (条)</div><div class="setting-row-desc">同通道单次待发积压达到该条数时合并为一条【告警汇总】（紧急告警置顶；默认 3，填 0 关闭）。</div></div>
+              <input class="input mono" style="max-width:130px" type="number" min="0" max="20" v-model.number="config.alert_storm_threshold">
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-row-title">同语义告警去重冷却 (秒)</div><div class="setting-row-desc">同一实例相同标题与摘要的重复通知在此窗口内去重（默认 0 关闭，可按需设为 60–300 秒）。</div></div>
+              <input class="input mono" style="max-width:130px" type="number" min="0" max="3600" v-model.number="config.alert_dedup_seconds">
             </div>
           </div>
           <div v-if="insights.loaded" class="bento-card span-12">
@@ -1351,33 +1442,20 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
                   <button type="button" class="seg-btn" :class="{ active: themeMode === 'system' }" data-share-safe @click="setTheme('system', $event)"><sticker name="system"></sticker>跟随系统</button>
                 </div>
               </div>
-              <div v-if="uiStyle === 'classic'" class="field"><div class="field-label">小埋头像 <small>仅在此浏览器生效</small></div>
+              <div class="field"><div class="field-label">小埋头像 <small>全局生效 · 适用于全部 11 套主题与网站图标 (ICO)</small></div>
                 <div class="logo-options" role="group" aria-label="小埋头像">
-                  <button v-for="l in logos" :key="l.id" type="button" :aria-pressed="!gifSelected && logoChoice===l.id" @click="selectPortrait(l.id)">
+                  <button v-for="l in logos" :key="l.id" type="button" :aria-pressed="!gifSelected && !brand.logo_url && logoChoice===l.id" @click="selectPortrait(l.id)">
                     <img :src="logo(l.id)" alt="">{{l.label}}
                   </button>
                 </div>
-                <small v-if="brand.logo_url && !gifSelected">正在使用自定义 Logo。清空地址并保存后使用所选图标。</small>
+                <small v-if="brand.logo_url && !gifSelected">当前正在使用自定义 Logo，点击上方任意小埋头像即可一键恢复全局小埋 Logo。</small>
                 <div class="local-gif">
                   <label class="field">本机 GIF Logo<mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else type="file" class="input" accept="image/gif" @change="importLogoGif"></label>
-                  <small>仅保存在当前浏览器，最大 2 MB。关闭动效时使用所选静态头像。</small>
+                  <small>仅保存在当前浏览器，最大 2 MB。关闭动效时使用全局所选静态头像。</small>
                   <div v-if="localGif" class="row">
                     <button type="button" class="btn btn-sm" :aria-pressed="gifSelected" @click="useGif(!gifSelected)">{{gifSelected?'切换到静态头像':'使用本机 GIF'}}</button>
                     <button type="button" class="btn btn-sm btn-danger" @click="removeLogoGif">移除本机 GIF</button>
                   </div>
-                </div>
-              </div>
-              <div v-else class="sub-glass stack" style="gap:8px">
-                <div class="row-between">
-                  <div>
-                    <div class="fw-600 text-sm">当前启用「{{ currentThemeMeta.name }}」专属徽标与图标</div>
-                    <div class="text-xs text-muted">切回「经典暖系」可选用 16 款预设插画头像，或直接在下方配置自定义 Logo</div>
-                  </div>
-                  <img :src="currentThemeMeta.logo" alt="" style="width:40px;height:40px;border-radius:8px;object-fit:cover">
-                </div>
-                <div v-if="localGif" class="row">
-                  <button type="button" class="btn btn-sm" :aria-pressed="gifSelected" @click="useGif(!gifSelected)">{{ gifSelected ? '切回主题徽标' : '使用本机 GIF' }}</button>
-                  <button type="button" class="btn btn-sm btn-danger" @click="removeLogoGif">移除本机 GIF</button>
                 </div>
               </div>
               <label class="switch"><input type="checkbox" v-model="motion"><span class="switch-track"></span>Logo 动画与界面过渡</label>
@@ -1396,10 +1474,19 @@ curl -X POST -H "Authorization: Bearer {{ newKeyForm.createdRawKey || 'ecsk_你�
                 <button class="btn btn-primary" :disabled="backupState.busy" @click="createBackup"><sticker name="download"></sticker>下载 .ecsbkp 文件</button>
               </div>
               <div class="sub-glass stack">
-                <div class="fw-700">覆盖恢复备份</div>
-                <div class="field"><label class="field-label">选择备份文件</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="file" accept=".ecsbkp" @change="e => backupState.restoreFile = e.target.files?.[0] || null"></div>
+                <div class="fw-700">覆盖恢复备份（支持先预检 Dry-Run）</div>
+                <div class="field"><label class="field-label">选择备份文件</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="file" accept=".ecsbkp" @change="e => { backupState.restoreFile = e.target.files?.[0] || null; backupState.preview = null; }"></div>
                 <div class="field"><label class="field-label">输入备份密码</label><mosaic v-if="privacy" class="field-mask" label="设置项已打码"></mosaic><input v-else class="input" type="password" v-model="backupState.restorePassword"></div>
-                <button class="btn btn-danger" :disabled="backupState.busy" @click="restoreBackup"><sticker name="back"></sticker>确认恢复数据</button>
+                <div v-if="!privacy && backupState.preview" class="notice notice-live" style="flex-direction:column;align-items:flex-start;gap:4px;font-size:12px">
+                  <strong>预检通过 · 版本 {{ backupState.preview.appVersion || 'v1' }} · 创建于 {{ (backupState.preview.createdAt || '').slice(0,19) }}</strong>
+                  <span>账号组 {{ backupState.preview.backupCounts?.accountGroups ?? 0 }} · 实例 {{ backupState.preview.backupCounts?.accounts ?? 0 }} · 编排组 {{ backupState.preview.backupCounts?.rotationGroups ?? 0 }} · 探针 {{ backupState.preview.backupCounts?.trafficProbes ?? 0 }} · DNS {{ backupState.preview.backupCounts?.dnsRecords ?? 0 }}</span>
+                  <span v-for="(bw, bwi) in (backupState.preview.warnings || [])" :key="'bw-'+bwi" class="warn">{{ bw }}</span>
+                  <span class="mono text-muted">SHA256: {{ (backupState.preview.archiveSha256 || '').slice(0,16) }}…</span>
+                </div>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button class="btn" :disabled="backupState.previewing || backupState.busy" @click="previewBackupFile"><sticker name="search"></sticker>{{ backupState.previewing ? '解密体检中...' : '先预检内容' }}</button>
+                  <button class="btn btn-danger" :disabled="backupState.busy" @click="restoreBackup"><sticker name="back"></sticker>确认恢复数据</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1543,6 +1630,9 @@ docker compose pull && docker compose up -d</div>
               {{ statusText(drawerInst.status) }}
             </span>
             <span v-if="drawerInst.spotStrategy && drawerInst.spotStrategy !== 'NoSpot'" class="tag tag-spot">Spot 抢占式</span>
+            <span v-if="drawerInst.deletionProtection" class="tag tag-live">释放保护</span>
+            <span v-if="drawerInst.autoReleaseTime" class="tag tag-warn">定时释放 {{ drawerInst.autoReleaseTime.slice(0,16) }}</span>
+            <span v-if="drawerInst.instanceChargeType==='PrePaid' && drawerInst.expiredTime" class="tag tag-signal">包年包月 至 {{ drawerInst.expiredTime.slice(0,10) }}</span>
           </div>
           <h3 style="margin:8px 0 2px;font-size:17px;font-weight:750"><mosaic v-if="protectedName(drawerInst)" :seed="11" label="隐私内容已打码"></mosaic><template v-else>{{ drawerInst.instanceName || drawerInst.instanceId }}</template></h3>
           <div class="meta-inline"><span class="mono"><mosaic v-if="privacy" :seed="3" label="隐私内容已打码"></mosaic><template v-else>{{ drawerInst.instanceId }}</template></span><span>{{regionName(drawerInst.regionId)}}<template v-if="drawerInst.zoneId && (!privacy || !privateText(drawerInst.zoneId))"> ({{ drawerInst.zoneId }})</template></span></div>
@@ -1603,10 +1693,10 @@ docker compose pull && docker compose up -d</div>
           </div>
           <div v-if="drawerInst.boundDomains?.length" class="filter-wrap" style="gap:5px">
             <span class="text-xs text-muted">已绑定域名：</span>
-            <span v-for="(dom,di) in drawerInst.boundDomains" :key="dom" class="domain-chip mono">
+            <button v-for="(dom,di) in drawerInst.boundDomains" :key="dom" type="button" class="domain-chip mono" :aria-disabled="privacy" :title="privacy ? null : '点击复制域名'" @click.stop="!privacy && copyText(dom,'域名已复制')">
               <mosaic v-if="privacy" :seed="di+44" label="绑定域名已打码"></mosaic>
               <template v-else>{{ dom }}</template>
-            </span>
+            </button>
           </div>
         </div>
 
@@ -1633,6 +1723,25 @@ docker compose pull && docker compose up -d</div>
           <div class="row"><small v-for="n of [1,5,15]">{{n}} 分钟 {{sampleChange(drawerInst.sample,n)}}</small></div>
           <div v-if="drawerInst.sample?.reclaim" class="notice notice-warn">已进入待回收状态，请尽快检查备用节点。首次发现于 {{formatTime(drawerInst.sample.reclaimSeen)}}，实际中断时间以云端为准。</div>
           <small v-if="drawerInst.simAction && config.dry_run">模拟结果 · <mosaic v-if="privacy" :seed="0" label="隐私内容已打码"></mosaic><template v-else>{{drawerInst.simAction}}</template></small>
+        </div>
+
+        <div class="sub-glass stack" style="gap:8px">
+          <div class="row-between" style="flex-wrap:wrap;gap:6px">
+            <span class="fw-600 text-sm">轻量主机监控 (CPU / 内存 / 磁盘)</span>
+            <div class="row" style="gap:6px">
+              <button v-if="drawerInst.probe" class="btn btn-xs" :disabled="drawerMetrics.calibrating" @click="calibrateProbeNow(drawerInst)"><sticker name="protect"></sticker>{{ drawerMetrics.calibrating ? '对齐中...' : '探针对齐云端' }}</button>
+              <button class="btn btn-xs" :disabled="drawerMetrics.loading" @click="loadInstanceMetrics(drawerInst, true)"><sticker name="sync"></sticker>{{ drawerMetrics.loading ? '采集中...' : '刷新监控' }}</button>
+            </div>
+          </div>
+          <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+            <div><span class="text-xs text-muted">CPU</span><div class="mono fw-700">{{ drawerMetrics.data?.cpuPct != null ? (drawerMetrics.data.cpuPct + '%') : (drawerInst.probe?.cpuPct >= 0 ? (drawerInst.probe.cpuPct.toFixed(1) + '%') : '--') }}</div></div>
+            <div><span class="text-xs text-muted">内存</span><div class="mono fw-700">{{ drawerMetrics.data?.memPct != null ? (drawerMetrics.data.memPct + '%') : (drawerInst.probe?.memPct >= 0 ? (drawerInst.probe.memPct.toFixed(1) + '%') : '--') }}</div></div>
+            <div><span class="text-xs text-muted">系统盘</span><div class="mono fw-700">{{ drawerMetrics.data?.diskPct != null ? (drawerMetrics.data.diskPct + '%') : (drawerInst.probe?.diskPct >= 0 ? (drawerInst.probe.diskPct.toFixed(0) + '%') : '--') }}</div></div>
+          </div>
+          <div class="text-xs text-muted">
+            来源：{{ drawerMetrics.data?.source === 'probe' ? '本地 60s 探针 (/proc)' : drawerMetrics.data?.source === 'cms' ? '阿里云云监控 (CMS)' : '暂无数据（安装 60s 探针或开启云监控 Agent 自动上报）' }}
+            <template v-if="drawerMetrics.data?.load1 != null"> · 1m 负载 {{ drawerMetrics.data.load1 }}</template>
+          </div>
         </div>
         <div class="sub-glass stack">
          <b>手动接管</b>
@@ -1675,6 +1784,9 @@ docker compose pull && docker compose up -d</div>
           <button class="btn" :disabled="busyIds[drawerInst.id] || drawerInst.operationLocked" @click="openBandwidthModal(drawerInst)"><sticker name="speed"></sticker>调整公网带宽</button>
           <button class="btn" :disabled="busyIds[drawerInst.id] || drawerInst.operationLocked" @click="openVnc(drawerInst)"><sticker name="system"></sticker>打开 Web VNC</button>
           <button class="btn" @click="openProbeModal(drawerInst)"><sticker name="trend"></sticker>配置 60 秒探针</button>
+          <button class="btn" :disabled="drawerInst.operationLocked" @click="openSGModal(drawerInst)"><sticker name="security"></sticker>安全组快捷放行</button>
+          <button class="btn" :disabled="drawerInst.operationLocked" @click="openOpsModal(drawerInst, 'attr')"><sticker name="edit"></sticker>改名/密码/快照</button>
+          <button class="btn" :disabled="drawerInst.operationLocked" @click="openCAModal(drawerInst)"><sticker name="automation"></sticker>云助手白名单</button>
           <button class="btn" @click="openSpotModalForInstance(drawerInst)"><sticker name="star"></sticker>Spot 自动重建</button>
           <button class="btn" :disabled="busyIds[drawerInst.id]" @click="refreshInstance(drawerInst)"><sticker name="sync"></sticker>立即刷新状态</button>
           </div><details class="risk"><summary><sticker name="protect"></sticker>危险操作</summary><div class="stack"><button class="btn btn-danger" :disabled="busyIds[drawerInst.id] || drawerInst.operationLocked" @click="releaseInstance(drawerInst)"><sticker name="remove"></sticker>永久释放此实例</button></div></details>
@@ -1829,6 +1941,26 @@ docker compose pull && docker compose up -d</div>
             <div class="field"><label class="field-label">安全组放行来源 CIDR</label><input class="input mono" v-model="createModal.form.clientCidrIp" placeholder="留空默认当前 IP"></div>
             <div class="field"><label class="field-label">登录密码（留空自动生成）</label><input class="input" type="password" v-model="createModal.form.loginPassword"></div>
           </div>
+          <div class="sub-glass stack" style="gap:8px;margin-top:10px">
+            <div class="row-between" style="flex-wrap:wrap;gap:6px">
+              <strong class="text-sm">创建前官方实时询价与多可用区抢占价雷达</strong>
+              <div class="row" style="gap:6px">
+                <button type="button" class="btn btn-xs" :disabled="priceQuote.loading" @click="fetchCreatePriceQuote"><sticker name="cost"></sticker>{{ priceQuote.loading ? '询价中...' : '实时询价' }}</button>
+                <button v-if="createModal.form.spotStrategy!=='NoSpot'" type="button" class="btn btn-xs" :disabled="spotRadar.loading" @click="fetchSpotPriceRadar(false)"><sticker name="search"></sticker>{{ spotRadar.loading ? '扫描中...' : '多可用区抢占价雷达' }}</button>
+              </div>
+            </div>
+            <div v-if="priceQuote.error" class="text-xs text-muted">{{ priceQuote.error }}</div>
+            <div v-if="priceQuote.data" class="filter-wrap" style="gap:8px">
+              <span class="tag tag-live mono">官方折后 {{ formatMoneyPrecise(priceQuote.data.tradePrice, priceQuote.data.currency) }} {{ priceQuote.data.currency }}/小时</span>
+              <span class="text-xs text-muted mono">原价 {{ formatMoneyPrecise(priceQuote.data.originalPrice, priceQuote.data.currency) }} · 约合 {{ formatMoneyPrecise(priceQuote.data.tradePrice * 24, priceQuote.data.currency) }}/天</span>
+            </div>
+            <div v-if="spotRadar.error" class="text-xs warn">{{ spotRadar.error }}</div>
+            <div v-if="spotRadar.items.length" class="filter-wrap" style="gap:6px">
+              <button v-for="pt in spotRadar.items.slice(0,5)" :key="pt.zoneId" type="button" class="btn btn-xs mono" @click="createModal.form.zoneId = pt.zoneId; createModal.form.spotStrategy = 'SpotWithPriceLimit'; createModal.form.spotPriceLimit = Number((pt.spotPrice * 1.15).toFixed(4))">
+                {{ pt.zoneId }}: {{ pt.spotPrice }} {{ pt.currency }}/h
+              </button>
+            </div>
+          </div>
         </template>
         <template v-if="createModal.step === 2 && createModal.previewSummary">
           <div v-for="(w, i) in createModal.previewWarnings" :key="i" class="notice notice-warn">{{ w }}</div>
@@ -1889,6 +2021,16 @@ docker compose pull && docker compose up -d</div>
         <div class="field"><label class="field-label">冷却时间 (秒)</label><input class="input mono" type="number" min="60" v-model.number="spotModal.form.cooldownSeconds"></div>
         <div class="field"><label class="field-label">每日上限次数</label><input class="input mono" type="number" min="1" max="20" v-model.number="spotModal.form.maxRebuildsPerDay"></div>
         <div class="field full"><label class="field-label">固定登录密码（留空保持或随机）</label><input class="input" type="password" v-model="spotModal.form.loginPassword"></div>
+        <div class="field full sub-glass stack" style="gap:6px">
+          <div class="row-between">
+            <span class="text-xs text-muted">重建时将自动优先选择最便宜且有库存的可用区</span>
+            <button type="button" class="btn btn-xs" :disabled="spotRadar.loading" @click="fetchSpotPriceRadar(true)"><sticker name="search"></sticker>{{ spotRadar.loading ? '扫描中...' : '多可用区抢占价雷达' }}</button>
+          </div>
+          <div v-if="spotRadar.error" class="text-xs warn">{{ spotRadar.error }}</div>
+          <div v-if="spotRadar.items.length" class="filter-wrap" style="gap:6px">
+            <span v-for="pt in spotRadar.items.slice(0,5)" :key="'sr-'+pt.zoneId" class="tag tag-signal mono">{{ pt.zoneId }}: {{ pt.spotPrice }} {{ pt.currency }}/h</span>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn" @click="spotModal.open = false"><sticker name="back"></sticker>取消</button>
@@ -1927,7 +2069,7 @@ docker compose pull && docker compose up -d</div>
             </div>
             <div v-if="eipModal.preview.boundDomains?.length" class="sub-glass">
               <div class="text-xs text-muted" style="margin-bottom:6px">切换完成后将自动同步并校验以下关联域名：</div>
-              <div class="filter-wrap"><span v-for="d in eipModal.preview.boundDomains" :key="d" class="domain-chip mono">{{ d }}</span></div>
+              <div class="filter-wrap"><button v-for="d in eipModal.preview.boundDomains" :key="d" type="button" class="domain-chip mono" :aria-disabled="privacy" :title="privacy ? null : '点击复制域名'" @click.stop="!privacy && copyText(d,'域名已复制')">{{ d }}</button></div>
             </div>
             <div v-for="(w, wi) in (eipModal.preview.warnings || [])" :key="wi" class="notice notice-warn">{{ w }}</div>
           </template>
@@ -2225,7 +2367,7 @@ docker compose pull && docker compose up -d</div>
             <div v-if="rotationModal.form.hcProtocol!=='tcp'" class="field"><label class="field-label">HTTP 路径</label><input class="input mono" v-model.trim="rotationModal.form.hcPath" placeholder="/"></div>
             <div class="field"><label class="field-label">探测间隔 (秒)</label><select class="select" v-model.number="rotationModal.form.hcIntervalSec"><option :value="30">30 秒</option><option :value="60">60 秒（推荐）</option><option :value="120">120 秒</option><option :value="300">300 秒</option></select></div>
             <div class="field"><label class="field-label">连续失败阈值 (次)</label><input class="input mono" type="number" min="1" max="10" v-model.number="rotationModal.form.hcFailThreshold"></div>
-            <div class="field"><label class="field-label">异常触发动作</label><select class="select" v-model="rotationModal.form.hcAction"><option value="alert_only">仅发送异常告警</option><option value="failover">自动故障转移至健康备机</option></select></div>
+            <div class="field"><label class="field-label">异常触发动作</label><select class="select" v-model="rotationModal.form.hcAction"><option value="alert_only">仅发送异常告警</option><option value="failover">自动故障转移至健康备机</option><option value="swap_eip_confirm">疑似封 IP · Telegram 一键确认换 EIP</option><option value="swap_eip_auto">疑似封 IP · 自动保底换 EIP（保留旧 IP）</option></select></div>
           </div>
         </div>
 
@@ -2332,6 +2474,10 @@ docker compose pull && docker compose up -d</div>
               </div>
               <p class="text-xs text-muted" style="margin:6px 0 0;text-align:left;line-height:1.55">{{ sc.desc }}</p>
             </button>
+          </div>
+          <div v-if="wizardModal.form.mode==='budget'" class="row-between sub-glass" style="padding:10px 14px;flex-wrap:wrap;gap:8px">
+            <span class="text-xs text-muted">想提前预估本月每个账号的接力切换日期与覆盖天数？点击右侧进行 Dry-Run 预算推演。</span>
+            <button type="button" class="btn btn-xs" @click="runBudgetSimulation(null)"><sticker name="trend"></sticker>运行预算接力推演</button>
           </div>
           <div class="notice notice-live" style="font-size:12.5px">
             <span>老配置保护：本向导仅新建独立编排组，绝不覆盖任何既有轮换组与 DNS 记录；已加入启用编排组的实例会自动加锁跳过，默认预选也会避开已设单机保活的实例（若您主动勾选，预检将给出明确提醒）。</span>
@@ -2488,6 +2634,10 @@ docker compose pull && docker compose up -d</div>
             <span>2. 本功能核心价值在于<strong>把每个账号的月消费严格锁死在您的红线内并自动多号无感接力</strong>——默认推荐设为 <code>0.40–0.45 USD</code> 抵消 1–3 小时出账延迟，配合 <code>StopCharging</code> 省钱停机与月底隐形扣费体检，即使不抹零也能精准防超支。</span>
           </div>
 
+          <div v-if="wizardModal.form.mode==='budget'" class="row-between sub-glass" style="padding:10px 14px;flex-wrap:wrap;gap:8px">
+            <span class="text-xs text-muted">想提前预估本月每个账号的接力切换日期与覆盖天数？点击右侧进行 Dry-Run 预算推演。</span>
+            <button type="button" class="btn btn-xs" @click="runBudgetSimulation(null)"><sticker name="trend"></sticker>运行预算接力推演</button>
+          </div>
           <div class="notice notice-live" style="font-size:12.5px">
             <span>安全确认：将全新创建「{{ wizardModal.form.name }}」，<strong>绝不修改任何既有编排组</strong>。如想先观察系统决策而不真正开关机，可点击下方「先以模拟预演创建」。</span>
           </div>
@@ -2656,6 +2806,203 @@ docker compose pull && docker compose up -d</div>
   </div>
 
   <template v-if="!privacy">
+  <div v-if="sgModal.open && sgModal.inst" class="modal-scrim" @click.self="sgModal.open = false">
+    <div role="dialog" aria-modal="true" class="modal-box lg">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title"><sticker name="security"></sticker>安全组快捷放行与临时端口自动撤销</h3>
+          <div class="meta-inline"><span>{{ sgModal.inst.instanceName || sgModal.inst.instanceId }}</span><span class="mono">{{ sgModal.sgId || sgModal.inst.securityGroupId }}</span></div>
+        </div>
+        <button class="btn btn-ghost btn-xs" @click="sgModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+      </div>
+      <div class="modal-body stack">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <div class="seg-group">
+            <button type="button" class="seg-btn" :class="{active:sgModal.direction==='ingress'}" @click="sgModal.direction='ingress';loadSGRules()">入方向 (Ingress)</button>
+            <button type="button" class="seg-btn" :class="{active:sgModal.direction==='egress'}" @click="sgModal.direction='egress';loadSGRules()">出方向 (Egress)</button>
+          </div>
+          <button type="button" class="btn btn-xs" :disabled="sgModal.loading" @click="loadSGRules"><sticker name="sync"></sticker>刷新规则</button>
+        </div>
+        <div class="sub-glass form-grid">
+          <div class="field"><label class="field-label">协议</label><select class="select" v-model="sgModal.form.ipProtocol"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option></select></div>
+          <div class="field"><label class="field-label">端口 / 范围</label><input class="input mono" v-model.trim="sgModal.form.portRange" placeholder="22 或 8000/8080"></div>
+          <div class="field"><label class="field-label">自动撤销时限 (JIT)</label><select class="select" v-model.number="sgModal.form.ttlMinutes"><option :value="60">1 小时后自动撤销</option><option :value="180">3 小时后自动撤销</option><option :value="1440">24 小时后自动撤销</option><option :value="0">永久保留</option></select></div>
+          <div class="field" style="justify-content:center"><label class="switch"><input type="checkbox" v-model="sgModal.form.useClientIp"><span class="switch-track"></span><span>一键放行当前本机 IP ({{ sgModal.clientIp || '自动' }})</span></label></div>
+          <div v-if="!sgModal.form.useClientIp" class="field"><label class="field-label">指定来源 CIDR</label><input class="input mono" v-model.trim="sgModal.form.cidr" placeholder="203.0.113.10/32"></div>
+          <div class="field"><label class="field-label">或绑定家庭 DDNS 动态白名单（每 5 分钟自动更新）</label><input class="input mono" v-model.trim="sgModal.form.ddnsDomain" placeholder="home.example.com（留空不启用）"></div>
+          <div class="field full" style="align-items:flex-end"><button type="button" class="btn btn-primary btn-sm" :disabled="sgModal.busy" @click="addSGRule"><sticker name="add"></sticker>{{ sgModal.busy ? '提交中...' : '添加放行规则' }}</button></div>
+        </div>
+        <div v-if="sgModal.loading" class="empty-box" style="padding:20px">正在读取云端安全组规则...</div>
+        <div v-else class="table-scroll">
+          <table class="data-table">
+            <thead><tr><th>策略 / 协议</th><th>端口</th><th>网段 (CIDR)</th><th>备注 / 临时倒计时</th><th style="text-align:right">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="r in sgModal.rules" :key="r.ruleId">
+                <td style="white-space:nowrap"><span class="tag" :class="String(r.policy || '').toLowerCase()==='accept'?'tag-live':'tag-cutoff'">{{ r.policy }}</span> <span class="mono">{{ r.ipProtocol }}</span></td>
+                <td class="mono fw-600" style="white-space:nowrap">{{ r.portRange }}</td>
+                <td class="mono" style="white-space:nowrap">{{ r.cidr }} <span v-if="r.riskyPublic" class="tag tag-cutoff" style="margin-left:4px">高危全放行</span></td>
+                <td class="text-xs text-muted">{{ r.description || '—' }} <span v-if="r.expiresAt" class="tag tag-warn">到期 {{ formatTime(r.expiresAt) }}</span> <span v-if="r.ddnsDomain" class="tag tag-signal">DDNS: {{ r.ddnsDomain }}</span></td>
+                <td style="text-align:right;white-space:nowrap"><button class="btn btn-danger btn-xs" style="white-space:nowrap" :disabled="sgModal.busy" @click="revokeSGRule(r)"><sticker name="remove"></sticker>撤销</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="opsModal.open && opsModalInst" class="modal-scrim" @click.self="opsModal.open = false">
+    <div role="dialog" aria-modal="true" class="modal-box lg">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title"><sticker name="edit"></sticker>ECS 高频运维、定时释放与防失误临时快照</h3>
+          <div class="meta-inline"><span>{{ opsModalInst.instanceName || opsModalInst.instanceId }}</span><span class="mono">{{ opsModalInst.instanceId }}</span></div>
+        </div>
+        <button class="btn btn-ghost btn-xs" @click="opsModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+      </div>
+      <div class="modal-body stack">
+        <div class="seg-group">
+          <button type="button" class="seg-btn" :class="{active:opsModal.tab==='attr'}" @click="opsModal.tab='attr'">改名 / 密码 / 保护</button>
+          <button type="button" class="seg-btn" :class="{active:opsModal.tab==='release'}" @click="opsModal.tab='release'">定时自动释放</button>
+          <button type="button" class="seg-btn" :class="{active:opsModal.tab==='snap'}" @click="opsModal.tab='snap';loadOpsSnapshots()">防失误快照 / 回滚</button>
+          <button type="button" class="seg-btn" :class="{active:opsModal.tab==='os'}" @click="opsModal.tab='os'">重装系统盘</button>
+        </div>
+        <div v-if="opsModal.tab==='attr'" class="sub-glass form-grid">
+          <div class="field"><label class="field-label">实例显示名称</label><input class="input" v-model.trim="opsModal.attr.instanceName"></div>
+          <div class="field"><label class="field-label">重置登录密码（留空不修改，POST 安全传输）</label><input class="input" type="password" v-model="opsModal.attr.password" placeholder="8-30 位含大小写数字"></div>
+          <div class="field full"><label class="switch"><input type="checkbox" v-model="opsModal.attr.deletionProtection"><span class="switch-track"></span><span>开启云端实例释放保护 (DeletionProtection)</span></label></div>
+          <div class="field full" style="align-items:flex-end"><button class="btn btn-primary btn-sm" :disabled="opsModal.busy" @click="saveInstanceAttr"><sticker name="save"></sticker>保存实例属性</button></div>
+        </div>
+        <div v-if="opsModal.tab==='release'" class="sub-glass stack">
+          <div class="text-sm">当前定时释放：<strong class="mono">{{ opsModalInst.autoReleaseTime || '未设置' }}</strong></div>
+          <div class="form-grid">
+            <div class="field"><label class="field-label">快捷设定（N 小时后自动销毁）</label><select class="select" v-model.number="opsModal.release.afterHours" @change="opsModal.release.customTime = ''"><option :value="1">1 小时后</option><option :value="2">2 小时后</option><option :value="6">6 小时后</option><option :value="24">24 小时后</option><option :value="72">3 天后</option></select></div>
+            <div class="field"><label class="field-label">或指定精确 UTC ISO 时间（可选，填此项将覆盖快捷小时数）</label><input class="input mono" v-model.trim="opsModal.release.customTime" placeholder="2026-12-20T12:00:00Z"></div>
+          </div>
+          <div class="row" style="gap:8px;justify-content:flex-end">
+            <button v-if="opsModalInst.autoReleaseTime" class="btn btn-sm" :disabled="opsModal.busy" @click="saveAutoRelease(true)">取消定时释放</button>
+            <button class="btn btn-danger btn-sm" :disabled="opsModal.busy" @click="saveAutoRelease(false)">确认设置定时释放</button>
+          </div>
+        </div>
+        <div v-if="opsModal.tab==='snap'" class="stack">
+          <div class="sub-glass form-grid">
+            <div class="field"><label class="field-label">目标云盘</label><select class="select" v-model="opsModal.snap.diskId"><option v-for="d in opsModal.disks" :key="d.diskId" :value="d.diskId">{{ d.diskId }} ({{ d.type }} · {{ d.sizeGib }}GiB)</option></select></div>
+            <div class="field"><label class="field-label">强制自动过期天数 (1–60 天，防快照长期扣费)</label><input class="input mono" type="number" min="1" max="60" v-model.number="opsModal.snap.retentionDays"></div>
+            <div class="field"><label class="field-label">快照备注名（可选）</label><input class="input" v-model.trim="opsModal.snap.snapshotName" placeholder="upgrade-before-rollback"></div>
+            <div class="field" style="justify-content:flex-end"><button class="btn btn-primary btn-sm" :disabled="opsModal.busy || !opsModal.snap.diskId" @click="createTempSnapshotNow"><sticker name="add"></sticker>创建临时防失误快照</button></div>
+          </div>
+          <div v-if="opsModal.loadingSnaps" class="empty-box" style="padding:18px">读取快照中...</div>
+          <div v-else-if="!opsModal.snapshots.length" class="empty-box" style="padding:18px">当前实例暂无快照</div>
+          <div v-else class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>快照 ID / 名称</th><th>大小 / 状态</th><th>过期天数</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody>
+                <tr v-for="sn in opsModal.snapshots" :key="sn.snapshotId">
+                  <td class="mono">{{ sn.snapshotName || sn.snapshotId }}<div class="text-xs text-muted">{{ sn.snapshotId }} · {{ sn.sourceDiskId }}</div></td>
+                  <td>{{ sn.sourceDiskSize }} GiB · <span class="tag tag-muted">{{ sn.status }}</span></td>
+                  <td class="mono">{{ sn.retentionDays ? (sn.retentionDays + ' 天') : '永久' }}</td>
+                  <td style="text-align:right"><button class="btn btn-danger btn-xs" :disabled="opsModal.busy || opsModalInst.status!=='Stopped'" @click="rollbackSnapshotNow(sn)">{{ opsModalInst.status==='Stopped' ? '回滚此快照' : '需先停机' }}</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div v-if="opsModal.tab==='os'" class="sub-glass stack">
+          <div class="notice notice-cutoff">高危警告：重装系统盘将清空原系统盘所有数据！请务必确认实例 ID 无误。</div>
+          <div class="form-grid">
+            <div class="field"><label class="field-label">目标操作系统</label><select class="select" v-model="opsModal.reinstall.osKey"><option v-for="o in OS_OPTIONS" :key="o.key" :value="o.key">{{ o.label }}</option></select></div>
+            <div class="field"><label class="field-label">新 root / Administrator 密码</label><input class="input" type="password" v-model="opsModal.reinstall.password" placeholder="至少 8 位含大小写和数字"></div>
+            <div class="field full"><label class="field-label">输入目标实例 ID ({{ opsModalInst.instanceId }}) 二次确认</label><input class="input mono" v-model.trim="opsModal.reinstall.confirmInstanceId" :placeholder="opsModalInst.instanceId"></div>
+          </div>
+          <div class="row" style="justify-content:flex-end"><button class="btn btn-danger-solid btn-sm" :disabled="opsModal.busy || opsModal.reinstall.confirmInstanceId !== opsModalInst.instanceId" @click="submitReplaceOS">确认重装系统盘</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="caModal.open && caModal.inst" class="modal-scrim" @click.self="caModal.open = false">
+    <div role="dialog" aria-modal="true" class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title"><sticker name="automation"></sticker>阿里云助手 · 严格白名单快捷任务</h3>
+          <div class="meta-inline"><span>{{ caModal.inst.instanceName || caModal.inst.instanceId }}</span><span class="mono">{{ caModal.inst.instanceId }}</span></div>
+        </div>
+        <button class="btn btn-ghost btn-xs" @click="caModal.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+      </div>
+      <div class="modal-body stack">
+        <div v-if="caModal.loading" class="empty-box" style="padding:18px">检查云助手 Agent 状态中...</div>
+        <div v-else-if="caModal.error" class="notice notice-cutoff">{{ caModal.error }}</div>
+        <div v-else-if="caModal.status && !caModal.status.enabled" class="notice notice-warn">
+          <span>云助手出于安全默认关闭。如需免 SSH 安装探针或只读体检，请前往「设置 → 采集与费用」手动开启「云助手白名单执行」。</span>
+        </div>
+        <template v-else-if="caModal.status">
+          <div class="notice notice-live">Agent 状态：{{ caModal.status?.data?.installed ? ('在线 (' + (caModal.status.data.version || '已安装') + ')') : '未检测到在线 Agent' }} · 仅支持以下 3 项内置白名单模板（POST Base64）：</div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" :disabled="!!caModal.running" @click="runCATemplate('install_probe')">{{ caModal.running==='install_probe' ? '下发中...' : '免 SSH 安装 60s 探针' }}</button>
+            <button class="btn btn-sm" :disabled="!!caModal.running" @click="runCATemplate('diag_readonly')">{{ caModal.running==='diag_readonly' ? '执行中...' : '只读主机体检 (uptime/free/df/ss)' }}</button>
+            <button class="btn btn-danger btn-sm" :disabled="!!caModal.running" @click="runCATemplate('uninstall_probe')">{{ caModal.running==='uninstall_probe' ? '卸载中...' : '免 SSH 卸载探针' }}</button>
+          </div>
+          <div v-if="caModal.output" class="stack">
+            <div class="text-xs text-muted">调用 ID：{{ caModal.output.invokeId }} · 状态：{{ caModal.output.result?.invocationStatus || '已提交' }}</div>
+            <pre class="code-block" style="max-height:240px;overflow:auto;white-space:pre-wrap">{{ caModal.output.result?.output || caModal.output.result?.errorInfo || '（无输出或仍在后台执行）' }}</pre>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="batchAudit.open" class="modal-scrim" @click.self="batchAudit.open = false">
+    <div role="dialog" aria-modal="true" class="modal-box lg">
+      <div class="modal-head">
+        <h3 class="modal-title"><sticker name="protect"></sticker>全账号批量权限与连通性体检 ({{ batchAudit.passed }}/{{ batchAudit.total }})</h3>
+        <button class="btn btn-ghost btn-xs" @click="batchAudit.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+      </div>
+      <div class="modal-body stack">
+        <div v-if="batchAudit.running" class="empty-box" style="padding:24px">正在并发检测全部阿里云账号组的 ECS / CMS / CDT / BSS 权限与网络连通性...</div>
+        <div v-else class="stack" style="gap:8px">
+          <div v-for="item in batchAudit.results" :key="item.groupKey" class="sub-glass row-between" style="padding:10px 14px;flex-wrap:wrap;gap:8px">
+            <div>
+              <strong>{{ item.remark }}</strong> <span class="mono text-xs text-muted">{{ item.regionId }} · {{ item.siteType }}</span>
+              <div class="text-xs text-muted" style="margin-top:2px">{{ item.message }}</div>
+            </div>
+            <span class="tag" :class="item.ok ? 'tag-live' : 'tag-cutoff'">{{ item.ok ? '核心权限通过' : '存在缺失/异常' }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="budgetSim.open" class="modal-scrim" @click.self="budgetSim.open = false">
+    <div role="dialog" aria-modal="true" class="modal-box lg">
+      <div class="modal-head">
+        <h3 class="modal-title"><sticker name="trend"></sticker>预算接力月度推演 (Dry-Run) · {{ budgetSim.title }}</h3>
+        <button class="btn btn-ghost btn-xs" @click="budgetSim.open = false" aria-label="关闭"><sticker name="close"></sticker></button>
+      </div>
+      <div class="modal-body stack">
+        <div v-if="budgetSim.loading" class="empty-box" style="padding:24px">正在根据当前实时已出账数据推演接力时间线...</div>
+        <div v-else-if="budgetSim.error" class="notice notice-cutoff">{{ budgetSim.error }}</div>
+        <template v-else-if="budgetSim.data">
+          <div class="notice" :class="budgetSim.data.coversFullMonth ? 'notice-live' : 'notice-warn'">{{ budgetSim.data.summary }}</div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>接力成员</th><th>当前已耗</th><th>单号红线</th><th>剩余预算</th><th>预计接力区间</th><th>预计可撑</th></tr></thead>
+              <tbody>
+                <tr v-for="st in budgetSim.data.steps" :key="st.accountId">
+                  <td class="fw-600">{{ st.label }}</td>
+                  <td class="mono">{{ formatMoneyPrecise(st.currentCost, budgetSim.data.currency) }}</td>
+                  <td class="mono">{{ formatMoneyPrecise(st.budgetLimit, budgetSim.data.currency) }}</td>
+                  <td class="mono">{{ formatMoneyPrecise(st.remaining, budgetSim.data.currency) }}</td>
+                  <td class="mono">本月 {{ st.startDayOfMonth }} 日 → {{ st.endDayOfMonth }} 日</td>
+                  <td><span class="tag" :class="st.willExhaust ? 'tag-warn' : 'tag-live'">约 {{ st.projectedDays }} 天</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
   <div v-if="confirmDialog.open" class="modal-scrim top-layer" @click.self="resolveConfirm(false)">
     <div role="dialog" aria-modal="true" class="modal-box sm">
       <div class="modal-head"><h3 class="modal-title">{{ confirmDialog.title }}</h3><button class="btn btn-ghost btn-xs" @click="resolveConfirm(false)" aria-label="关闭"><sticker name="close"></sticker></button></div>
@@ -2679,11 +3026,11 @@ docker compose pull && docker compose up -d</div>
 <script src="static/js/journal-panel.js?v=__ASSET_VERSION__"></script>
 <script src="static/js/journal-motion.js?v=__ASSET_VERSION__"></script>
 <script src="static/js/api.js?v=__ASSET_VERSION__"></script>
-<script src="static/js/charts.js?v=__ASSET_VERSION__-themes4"></script>
+<script src="static/js/charts.js?v=__ASSET_VERSION__-themes5"></script>
 <script src="static/js/dashboard.js?v=__ASSET_VERSION__-cost5"></script>
 <script src="static/js/insights.js?v=__ASSET_VERSION__-insights1"></script>
-<script src="static/js/themes.js?v=__ASSET_VERSION__-themes5"></script>
-<script src="static/js/stickers.js?v=__ASSET_VERSION__-themes5"></script>
-<script src="static/js/app.js?v=__ASSET_VERSION__-themes5"></script>
+<script src="static/js/themes.js?v=__ASSET_VERSION__-themes6"></script>
+<script src="static/js/stickers.js?v=__ASSET_VERSION__-themes6"></script>
+<script src="static/js/app.js?v=__ASSET_VERSION__-themes6"></script>
 </body>
 </html>

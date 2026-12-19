@@ -126,3 +126,52 @@ test('script asset URLs avoid EasyPrivacy/uBlock Origin Lite filter substrings l
     assert.ok(fs.existsSync(path.join(root, cleanRel)), `referenced script must exist on disk: ${cleanRel}`);
   }
 });
+
+test('all 10 custom themes provide lightweight bespoke privacy mosaic SVGs with clean specificity', () => {
+  const root = path.resolve(__dirname, '..');
+  const nonClassic = ['minimal', 'tech', 'flat', 'apple', 'aurora', 'cyber', 'inkgold', 'botanical', 'oceanic', 'sakura'];
+  let totalBytes = 0;
+  for (const id of nonClassic) {
+    const p = path.join(root, 'static/img/themes', id, 'mosaic.svg');
+    assert.ok(fs.existsSync(p), `missing bespoke privacy mosaic for ${id}`);
+    const raw = fs.readFileSync(p, 'utf8');
+    const size = Buffer.byteLength(raw);
+    totalBytes += size;
+    assert.ok(size < 2048, `mosaic.svg for ${id} should be < 2KB, got ${size}B`);
+    assert.match(raw, /^<svg\b/i, `mosaic.svg for ${id} must start with <svg>`);
+    assert.doesNotMatch(raw, /<script|<metadata|foreignObject/i, `unsafe or bloated tags in ${id}/mosaic.svg`);
+  }
+  assert.ok(totalBytes < 16 * 1024, `expected total bespoke mosaics < 16KB, got ${totalBytes}B`);
+
+  const css = fs.readFileSync(path.join(root, 'static/css/themes.css'), 'utf8');
+  assert.doesNotMatch(css, /:root\[data-style\]:not\(\[data-style="classic"\]\)/, 'shared custom theme rules must use :where(...) so per-theme overrides win');
+  for (const id of nonClassic) {
+    assert.ok(css.includes(`url('../img/themes/${id}/mosaic.svg')`), `themes.css must wire ${id}/mosaic.svg`);
+  }
+});
+
+test('global Umaru default Logo, 16-avatar picker across all themes, compressed favicon.ico, and copyText privacy guard', () => {
+  const root = path.resolve(__dirname, '..');
+  const icoPath = path.join(root, 'static/favicon.ico');
+  assert.ok(fs.existsSync(icoPath), 'static/favicon.ico must exist');
+  const ico = fs.readFileSync(icoPath);
+  assert.ok(ico.length > 256 && ico.length < 15 * 1024, `favicon.ico should be compressed (<15KB), got ${ico.length}B`);
+  assert.equal(ico.readUInt16LE(0), 0, 'ICO reserved header must be 0');
+  assert.equal(ico.readUInt16LE(2), 1, 'ICO type must be 1 (icon)');
+  assert.ok(ico.readUInt16LE(4) >= 3, 'ICO should include at least 3 sizes (16/32/48)');
+
+  const html = fs.readFileSync(path.join(root, 'template.html'), 'utf8');
+  assert.ok(html.includes('href="/favicon.ico"'), 'template.html must link /favicon.ico');
+  assert.ok(html.includes('id="app-favicon"'), 'template.html must include #app-favicon');
+  assert.ok(html.includes('id="app-touch-icon"'), 'template.html must include #app-touch-icon');
+  assert.ok(html.includes('aria-label="小埋头像"'), 'template.html must expose the 16 Umaru avatar picker');
+  assert.doesNotMatch(html, /v-if="uiStyle === 'classic'"[^>]*>\s*<div class="field-label">小埋头像/, 'Umaru avatar picker must not be restricted to classic theme');
+
+  assert.equal(Dashboard.logos.length, 16, 'expected 16 Umaru portrait presets');
+  assert.equal(Dashboard.logos[0].id, 'umaru', 'default first Umaru portrait must be umaru');
+
+  const appJS = fs.readFileSync(path.join(root, 'static/js/app.js'), 'utf8');
+  assert.doesNotMatch(appJS, /currentThemeMeta\.value\.logo/, 'app.js must not override global Umaru logo/favicon with per-theme logos');
+  assert.ok(appJS.includes("postJSON('save_logo_preset'"), 'app.js must persist global logo preset via save_logo_preset');
+  assert.match(appJS, /const copyText\s*=\s*async[^}]*if\s*\(privacy\.value\b/, 'copyText must refuse copying while privacy mask mode is active');
+});

@@ -664,7 +664,9 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 			task.NewIP = newIP
 		}
 		if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
-			_ = adv.WaitEIPStatus(ctx, task.RegionID, task.NewAllocationID, "Available", 20*time.Second)
+			if wErr := adv.WaitEIPStatus(ctx, task.RegionID, task.NewAllocationID, "Available", 20*time.Second); wErr != nil {
+				return fmt.Errorf("等待新 EIP (%s) 就绪超时: %w", task.NewAllocationID, wErr)
+			}
 		}
 		addStep("allocating", "ok", fmt.Sprintf("已分配新 EIP：%s (%s)", task.NewIP, task.NewAllocationID))
 		task.State = "switching"
@@ -724,6 +726,32 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 			return fmt.Errorf("更新本地网络记录失败: %w", err)
 		}
 		addStep("switching", "ok", fmt.Sprintf("实例 %s 已切换绑定至新 IP %s", task.InstanceID, task.NewIP))
+		// Optional post-bind port/HTTP reachability probe before DNS cutover.
+		if vPort, _ := strconv.Atoi(strings.TrimSpace(w.Store.GetSetting("eip_verify_port", "0"))); vPort >= 1 && vPort <= 65535 && task.NewIP != "" {
+			vProto := strings.TrimSpace(w.Store.GetSetting("eip_verify_proto", "tcp"))
+			if vProto == "" {
+				vProto = "tcp"
+			}
+			hc := app.RotationHealthCheck{Enabled: true, Protocol: vProto, Port: vPort, Path: "/", TimeoutSec: 4}
+			var probeErr error
+			var lat int64
+			for attempt := 0; attempt < 3; attempt++ {
+				if attempt > 0 {
+					if !sleepContext(ctx, 2*time.Second) {
+						break
+					}
+				}
+				lat, probeErr = probeEndpoint(ctx, task.NewIP, hc)
+				if probeErr == nil {
+					break
+				}
+			}
+			if probeErr == nil {
+				addStep("switching", "ok", fmt.Sprintf("新 IP 端口拨测通过 (%s:%d · %d ms)，继续切换 DNS", vProto, vPort, lat))
+			} else {
+				addStep("switching", "warn", fmt.Sprintf("新 IP 端口拨测未通过 (%s:%d: %v)，已继续同步 DNS（如需回退请点击回退旧 IP）", vProto, vPort, probeErr))
+			}
+		}
 		task.State = "sync_dns"
 		return nil
 
@@ -767,6 +795,11 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 						return fmt.Errorf("从共享带宽包移出旧 EIP 失败: %w", rErr)
 					}
 				}
+				if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
+					if wErr := adv.WaitEIPStatus(ctx, task.RegionID, task.OldAllocationID, "Available", 20*time.Second); wErr != nil {
+						return fmt.Errorf("等待旧 EIP 移出共享带宽包完成超时: %w", wErr)
+					}
+				}
 				task.OldLeftPackage = true
 			}
 			if rErr := client.ReleaseEIP(ctx, task.RegionID, task.OldAllocationID); rErr != nil && !cloud.IsNotFound(rErr) {
@@ -791,15 +824,22 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 	case "rolling_back":
 		// 1. Detach new EIP.
 		if task.NewAllocationID != "" {
-			if uErr := client.UnassociateEIP(ctx, task.RegionID, task.NewAllocationID); uErr != nil && !cloud.IsNotFound(uErr) {
-				lower := strings.ToLower(uErr.Error())
-				if !strings.Contains(lower, "incorrecteipstatus") && !strings.Contains(lower, "available") {
-					return fmt.Errorf("解绑新 EIP 失败: %w", uErr)
+			newMissing := false
+			if uErr := client.UnassociateEIP(ctx, task.RegionID, task.NewAllocationID); uErr != nil {
+				if cloud.IsNotFound(uErr) {
+					newMissing = true
+				} else {
+					lower := strings.ToLower(uErr.Error())
+					if !strings.Contains(lower, "incorrecteipstatus") && !strings.Contains(lower, "available") {
+						return fmt.Errorf("解绑新 EIP 失败: %w", uErr)
+					}
 				}
 			}
-			if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
-				if wErr := adv.WaitEIPStatus(ctx, task.RegionID, task.NewAllocationID, "Available", 25*time.Second); wErr != nil {
-					return fmt.Errorf("等待新 EIP 解绑超时: %w", wErr)
+			if !newMissing {
+				if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
+					if wErr := adv.WaitEIPStatus(ctx, task.RegionID, task.NewAllocationID, "Available", 25*time.Second); wErr != nil {
+						return fmt.Errorf("等待新 EIP 解绑超时: %w", wErr)
+					}
 				}
 			}
 		}
@@ -855,6 +895,11 @@ func (w *Worker) executeEIPStep(ctx context.Context, task *app.EIPReplacement, s
 				if eipCli, ok := client.(cloud.EIPReplacementClient); ok {
 					if rErr := eipCli.RemoveCommonBandwidthPackageIP(ctx, task.RegionID, task.BandwidthPackageID, task.NewAllocationID); rErr != nil {
 						return fmt.Errorf("从共享带宽包移出新 EIP 失败: %w", rErr)
+					}
+					if adv, ok := client.(cloud.AdvancedInstanceClient); ok {
+						if wErr := adv.WaitEIPStatus(ctx, task.RegionID, task.NewAllocationID, "Available", 20*time.Second); wErr != nil {
+							return fmt.Errorf("等待新 EIP 移出共享带宽包超时: %w", wErr)
+						}
 					}
 					task.NewJoinedPackage = false
 				}

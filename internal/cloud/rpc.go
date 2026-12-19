@@ -112,24 +112,25 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 	values.Set("SignatureVersion", "1.0")
 	values.Set("Timestamp", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
 	values.Set("Version", c.Version)
-	hasSecretParam := false
+	usePost := false
 	for k, v := range params {
 		if v != "" {
 			values.Set(k, v)
-			if strings.EqualFold(k, "Password") {
-				hasSecretParam = true
+			if strings.EqualFold(k, "Password") || strings.EqualFold(k, "CommandContent") || strings.EqualFold(k, "UserData") {
+				usePost = true
 			}
 		}
 	}
 
-	// Send requests containing passwords via POST form body so credentials
-	// never appear in request URLs or transport error logs.
+	canonical := canonicalQuery(values)
+	// Send requests containing sensitive payloads, Cloud Assistant scripts, or
+	// large canonical query strings via POST form body so they never hit URL
+	// length limits or appear in transport error logs.
 	method := http.MethodGet
-	if hasSecretParam {
+	if usePost || len(canonical) > 2048 {
 		method = http.MethodPost
 	}
 
-	canonical := canonicalQuery(values)
 	stringToSign := method + "&%2F&" + percentEncode(canonical)
 	h := hmac.New(sha1.New, []byte(c.Secret+"&"))
 	_, _ = h.Write([]byte(stringToSign))
@@ -184,8 +185,13 @@ func (c *RPCClient) callOnce(ctx context.Context, action string, params map[stri
 		return nil, fmt.Errorf("%s: invalid cloud response (HTTP %d): %w", action, resp.StatusCode, err)
 	}
 	code := stringValue(result["Code"])
-	if resp.StatusCode >= 400 || !rpcSuccessCode(code) {
-		return result, &APIError{Code: stringValue(result["Code"]), Message: stringValue(result["Message"]), HTTPStatus: resp.StatusCode}
+	successFlag, hasSuccess := result["Success"].(bool)
+	if resp.StatusCode >= 400 || !rpcSuccessCode(code) || (hasSuccess && !successFlag) {
+		errCode := code
+		if errCode == "" && hasSuccess && !successFlag {
+			errCode = "UnsuccessfulResponse"
+		}
+		return result, &APIError{Code: errCode, Message: stringValue(result["Message"]), HTTPStatus: resp.StatusCode}
 	}
 	return result, nil
 }
@@ -206,7 +212,15 @@ func retryableRPCError(err error) bool {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		code := strings.ToLower(apiErr.Code)
-		return apiErr.HTTPStatus >= 500 || strings.Contains(code, "throttl") || strings.Contains(code, "too_many_requests") || strings.Contains(code, "internalerror")
+		return apiErr.HTTPStatus >= 500 ||
+			apiErr.HTTPStatus == http.StatusTooManyRequests ||
+			strings.Contains(code, "throttl") ||
+			strings.Contains(code, "too_many_requests") ||
+			strings.Contains(code, "toomanyrequests") ||
+			strings.Contains(code, "flowcontrol") ||
+			strings.Contains(code, "limitexceeded") ||
+			strings.Contains(code, "serviceunavailable") ||
+			strings.Contains(code, "internalerror")
 	}
 	return true
 }
@@ -227,7 +241,11 @@ func IsCredentialError(err error) bool {
 }
 
 func IsPermissionError(err error) bool {
-	return hasAPIErrorCode(err, "forbidden", "unauthorized", "unauthorizedoperation", "nopermission")
+	return hasAPIErrorCode(err, "forbidden", "unauthorized", "unauthorizedoperation", "nopermission", "notauthorized", "accessdenied")
+}
+
+func IsSiteMismatchError(err error) bool {
+	return hasAPIErrorCode(err, "authsitefail", "notapplicable")
 }
 
 func hasAPIErrorCode(err error, families ...string) bool {

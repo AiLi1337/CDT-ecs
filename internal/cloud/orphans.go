@@ -14,6 +14,7 @@ type OrphanEIP struct {
 	ChargeType         string `json:"chargeType,omitempty"`
 	InternetChargeType string `json:"internetChargeType,omitempty"`
 	Bandwidth          string `json:"bandwidth,omitempty"`
+	BandwidthPackageID string `json:"bandwidthPackageId,omitempty"`
 	AllocationTime     string `json:"allocationTime,omitempty"`
 	DeletionProtection bool   `json:"deletionProtection,omitempty"`
 }
@@ -25,6 +26,7 @@ type OrphanDisk struct {
 	SizeGiB      int    `json:"sizeGib"`
 	Type         string `json:"type,omitempty"` // system | data
 	ChargeType   string `json:"chargeType,omitempty"`
+	Portable     bool   `json:"portable"`
 	CreationTime string `json:"creationTime,omitempty"`
 	DetachedTime string `json:"detachedTime,omitempty"`
 }
@@ -32,8 +34,12 @@ type OrphanDisk struct {
 type OrphanSnapshot struct {
 	SnapshotID     string `json:"snapshotId"`
 	SnapshotName   string `json:"snapshotName,omitempty"`
+	SourceDiskID   string `json:"sourceDiskId,omitempty"`
 	SourceDiskSize int    `json:"sourceDiskSize"`
-	Usage          string `json:"usage,omitempty"` // none | image
+	Usage          string `json:"usage,omitempty"`        // none | disk | image | image_disk
+	Category       string `json:"category,omitempty"`     // standard | archive
+	SnapshotType   string `json:"snapshotType,omitempty"` // user | auto
+	RetentionDays  int    `json:"retentionDays,omitempty"`
 	CreationTime   string `json:"creationTime,omitempty"`
 }
 
@@ -46,9 +52,13 @@ type OrphanResourceClient interface {
 }
 
 func (s *Service) DescribeAvailableEIPs(ctx context.Context, region string) ([]OrphanEIP, error) {
+	eip, err := s.eipClient(region)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]OrphanEIP, 0)
-	for page := 1; page <= 5; page++ {
-		data, err := s.EIP.Call(ctx, "DescribeEipAddresses", map[string]string{
+	for page := 1; page <= 20; page++ {
+		data, err := eip.Call(ctx, "DescribeEipAddresses", map[string]string{
 			"RegionId":   region,
 			"Status":     "Available",
 			"PageNumber": strconv.Itoa(page),
@@ -74,6 +84,7 @@ func (s *Service) DescribeAvailableEIPs(ctx context.Context, region string) ([]O
 				ChargeType:         firstString(row, "ChargeType"),
 				InternetChargeType: firstString(row, "InternetChargeType"),
 				Bandwidth:          firstString(row, "Bandwidth"),
+				BandwidthPackageID: firstString(row, "BandwidthPackageId"),
 				AllocationTime:     firstString(row, "AllocationTime"),
 				DeletionProtection: strings.EqualFold(firstString(row, "DeletionProtection"), "true"),
 			})
@@ -86,14 +97,22 @@ func (s *Service) DescribeAvailableEIPs(ctx context.Context, region string) ([]O
 }
 
 func (s *Service) DescribeAvailableDisks(ctx context.Context, region string) ([]OrphanDisk, error) {
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]OrphanDisk, 0)
-	for page := 1; page <= 5; page++ {
-		data, err := s.ECS.Call(ctx, "DescribeDisks", map[string]string{
+	nextToken := ""
+	for page := 0; page < 20; page++ {
+		params := map[string]string{
 			"RegionId":   region,
 			"Status":     "Available",
-			"PageNumber": strconv.Itoa(page),
-			"PageSize":   "100",
-		})
+			"MaxResults": "100",
+		}
+		if nextToken != "" {
+			params["NextToken"] = nextToken
+		}
+		data, err := ecs.Call(ctx, "DescribeDisks", params)
 		if err != nil {
 			return nil, err
 		}
@@ -103,6 +122,10 @@ func (s *Service) DescribeAvailableDisks(ctx context.Context, region string) ([]
 			if diskID == "" || firstString(row, "InstanceId") != "" {
 				continue
 			}
+			portable := true
+			if rawP, exists := row["Portable"]; exists && rawP != nil {
+				portable = boolField(rawP)
+			}
 			out = append(out, OrphanDisk{
 				DiskID:       diskID,
 				DiskName:     firstString(row, "DiskName"),
@@ -110,45 +133,69 @@ func (s *Service) DescribeAvailableDisks(ctx context.Context, region string) ([]
 				SizeGiB:      intValue(row["Size"]),
 				Type:         firstString(row, "Type"),
 				ChargeType:   firstString(row, "DiskChargeType"),
+				Portable:     portable,
 				CreationTime: firstString(row, "CreationTime"),
 				DetachedTime: firstString(row, "DetachedTime"),
 			})
 		}
-		if len(rows) < 100 {
+		nt := firstString(data, "NextToken")
+		if nt == "" || nt == nextToken {
 			break
 		}
+		nextToken = nt
 	}
 	return out, nil
 }
 
 func (s *Service) DescribeOrphanSnapshots(ctx context.Context, region string) ([]OrphanSnapshot, error) {
-	out := make([]OrphanSnapshot, 0)
-	data, err := s.ECS.Call(ctx, "DescribeSnapshots", map[string]string{
-		"RegionId":   region,
-		"Status":     "accomplished",
-		"PageNumber": "1",
-		"PageSize":   "100",
-	})
+	ecs, err := s.ecsClient(region)
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range mapsAt(data, "Snapshots.Snapshot") {
-		snapID := firstString(row, "SnapshotId")
-		if snapID == "" {
-			continue
+	out := make([]OrphanSnapshot, 0)
+	nextToken := ""
+	for page := 0; page < 20; page++ {
+		params := map[string]string{
+			"RegionId":   region,
+			"Status":     "accomplished",
+			"MaxResults": "100",
 		}
-		usage := strings.ToLower(firstString(row, "Usage"))
-		// Skip snapshots actively backing custom images.
-		if usage == "image" || usage == "image_and_disk" {
-			continue
+		if nextToken != "" {
+			params["NextToken"] = nextToken
 		}
-		out = append(out, OrphanSnapshot{
-			SnapshotID:     snapID,
-			SnapshotName:   firstString(row, "SnapshotName"),
-			SourceDiskSize: intValue(row["SourceDiskSize"]),
-			Usage:          usage,
-			CreationTime:   firstString(row, "CreationTime"),
-		})
+		data, err := ecs.Call(ctx, "DescribeSnapshots", params)
+		if err != nil {
+			return nil, err
+		}
+		rows := mapsAt(data, "Snapshots.Snapshot")
+		for _, row := range rows {
+			snapID := firstString(row, "SnapshotId")
+			if snapID == "" {
+				continue
+			}
+			usage := strings.ToLower(firstString(row, "Usage"))
+			// Official Alibaba Cloud ECS Usage values: image | disk | image_disk | none.
+			// Skip snapshots actively backing custom images (image or image_disk).
+			if usage == "image" || usage == "image_disk" || usage == "image_and_disk" {
+				continue
+			}
+			out = append(out, OrphanSnapshot{
+				SnapshotID:     snapID,
+				SnapshotName:   firstString(row, "SnapshotName"),
+				SourceDiskID:   firstString(row, "SourceDiskId"),
+				SourceDiskSize: intValue(row["SourceDiskSize"]),
+				Usage:          usage,
+				Category:       strings.ToLower(firstString(row, "Category")),
+				SnapshotType:   strings.ToLower(firstString(row, "SnapshotType")),
+				RetentionDays:  intValue(row["RetentionDays"]),
+				CreationTime:   firstString(row, "CreationTime"),
+			})
+		}
+		nt := firstString(data, "NextToken")
+		if nt == "" || nt == nextToken {
+			break
+		}
+		nextToken = nt
 	}
 	return out, nil
 }
@@ -157,7 +204,11 @@ func (s *Service) DeleteDisk(ctx context.Context, region, diskID string) error {
 	if strings.TrimSpace(diskID) == "" {
 		return fmt.Errorf("缺少云盘 ID")
 	}
-	_, err := s.ECS.Call(ctx, "DeleteDisk", map[string]string{
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return err
+	}
+	_, err = ecs.Call(ctx, "DeleteDisk", map[string]string{
 		"RegionId": region,
 		"DiskId":   strings.TrimSpace(diskID),
 	})
@@ -168,7 +219,11 @@ func (s *Service) DeleteSnapshot(ctx context.Context, region, snapshotID string)
 	if strings.TrimSpace(snapshotID) == "" {
 		return fmt.Errorf("缺少快照 ID")
 	}
-	_, err := s.ECS.Call(ctx, "DeleteSnapshot", map[string]string{
+	ecs, err := s.ecsClient(region)
+	if err != nil {
+		return err
+	}
+	_, err = ecs.Call(ctx, "DeleteSnapshot", map[string]string{
 		"RegionId":   region,
 		"SnapshotId": strings.TrimSpace(snapshotID),
 	})

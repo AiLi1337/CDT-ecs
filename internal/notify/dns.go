@@ -184,21 +184,65 @@ func syncRecordsWithTTL(ctx context.Context, c dnsAPI, zone, sub string, ips []s
 			add = append(add, libdns.RR{Type: "A", Name: sub, TTL: time.Duration(effectiveTTL) * time.Second, Data: v})
 		}
 	}
-	if len(add) > 0 {
-		if items, err := c.AppendRecords(ctx, zone, add); err != nil || len(items) != len(add) {
-			return fmt.Errorf("添加解析未成功，已保留旧地址")
-		}
-	}
+	setHandled := false
 	if len(update) > 0 {
 		if setter, ok := c.(libdns.RecordSetter); ok {
-			if _, err := setter.SetRecords(ctx, zone, update); err != nil {
-				return fmt.Errorf("更新解析 TTL 失败，请检查记录权限或服务商最低 TTL 限制")
+			buildSet := func(t int) []libdns.Record {
+				full := make([]libdns.Record, 0, len(ips))
+				for _, ip := range ips {
+					full = append(full, libdns.RR{Type: "A", Name: sub, TTL: time.Duration(t) * time.Second, Data: ip})
+				}
+				return full
+			}
+			if _, err := setter.SetRecords(ctx, zone, buildSet(effectiveTTL)); err != nil {
+				if effectiveTTL < 600 && strings.Contains(strings.ToLower(err.Error()), "ttl") {
+					if _, retryErr := setter.SetRecords(ctx, zone, buildSet(600)); retryErr == nil {
+						setHandled = true
+					} else {
+						return fmt.Errorf("更新解析记录失败，请检查记录权限或服务商最低 TTL 限制: %s", app.RedactLogMessage(retryErr.Error()))
+					}
+				} else {
+					return fmt.Errorf("更新解析记录失败，请检查记录权限或服务商最低 TTL 限制: %s", app.RedactLogMessage(err.Error()))
+				}
+			} else {
+				setHandled = true
 			}
 		}
 	}
-	if len(remove) > 0 {
+	if !setHandled && len(add) > 0 {
+		if items, err := c.AppendRecords(ctx, zone, add); err != nil || len(items) != len(add) {
+			if err != nil && effectiveTTL < 600 && strings.Contains(strings.ToLower(err.Error()), "ttl") {
+				fallbackAdd := make([]libdns.Record, 0, len(add))
+				for _, r := range add {
+					rr := r.RR()
+					rr.TTL = 600 * time.Second
+					fallbackAdd = append(fallbackAdd, rr)
+				}
+				if items2, err2 := c.AppendRecords(ctx, zone, fallbackAdd); err2 == nil && len(items2) == len(fallbackAdd) {
+					add = nil
+				} else {
+					detail := ""
+					if err2 != nil {
+						detail = ": " + app.RedactLogMessage(err2.Error())
+					}
+					return fmt.Errorf("添加解析未成功，已保留旧地址%s", detail)
+				}
+			} else {
+				detail := ""
+				if err != nil {
+					detail = ": " + app.RedactLogMessage(err.Error())
+				}
+				return fmt.Errorf("添加解析未成功，已保留旧地址%s", detail)
+			}
+		}
+	}
+	if !setHandled && len(remove) > 0 {
 		if items, err := c.DeleteRecords(ctx, zone, remove); err != nil || len(items) != len(remove) {
-			return fmt.Errorf("清理旧解析失败，请检查记录")
+			detail := ""
+			if err != nil {
+				detail = ": " + app.RedactLogMessage(err.Error())
+			}
+			return fmt.Errorf("清理旧解析失败，请检查记录%s", detail)
 		}
 	}
 	return nil
@@ -210,6 +254,7 @@ type dnspodRecord struct {
 	Type     string `json:"Type"`
 	Value    string `json:"Value"`
 	TTL      int64  `json:"TTL"`
+	Status   string `json:"Status"`
 }
 
 type dnspodClient struct {
@@ -312,9 +357,10 @@ func syncDNSPod(ctx context.Context, c *dnspodClient, zone, sub string, ips []st
 		}
 		if slices.Contains(ips, rec.Value) && !present[rec.Value] {
 			present[rec.Value] = true
-			// Update TTL in place via ModifyRecord instead of CreateRecord (DNSPod rejects duplicate A+Value),
+			disabled := strings.EqualFold(strings.TrimSpace(rec.Status), "DISABLE")
+			// Update TTL or re-enable in place via ModifyRecord instead of CreateRecord,
 			// and avoid fighting DNSPod Free Edition's 600s minimum TTL floor.
-			if ttl > 0 && rec.TTL != effectiveTTL && !(effectiveTTL < 600 && rec.TTL == 600) {
+			if disabled || (ttl > 0 && rec.TTL != effectiveTTL && !(effectiveTTL < 600 && rec.TTL == 600)) {
 				modify = append(modify, rec)
 			}
 		} else {
@@ -350,6 +396,7 @@ func syncDNSPod(ctx context.Context, c *dnspodClient, zone, sub string, ips []st
 		}
 	}
 	for _, rec := range modify {
+		wasDisabled := strings.EqualFold(strings.TrimSpace(rec.Status), "DISABLE")
 		if _, _, mErr := c.do(ctx, "ModifyRecord", map[string]any{
 			"Domain":     domain,
 			"SubDomain":  sub,
@@ -357,10 +404,23 @@ func syncDNSPod(ctx context.Context, c *dnspodClient, zone, sub string, ips []st
 			"RecordLine": "默认",
 			"Value":      rec.Value,
 			"TTL":        effectiveTTL,
+			"Status":     "ENABLE",
 			"RecordId":   rec.RecordId,
 		}); mErr != nil {
-			// Ignore Free Edition minimum TTL rejection when the record IP is already accurate.
-			if !(effectiveTTL < 600 && strings.Contains(strings.ToLower(mErr.Error()), "ttl")) {
+			if effectiveTTL < 600 && strings.Contains(strings.ToLower(mErr.Error()), "ttl") {
+				if _, _, retryErr := c.do(ctx, "ModifyRecord", map[string]any{
+					"Domain":     domain,
+					"SubDomain":  sub,
+					"RecordType": "A",
+					"RecordLine": "默认",
+					"Value":      rec.Value,
+					"TTL":        int64(600),
+					"Status":     "ENABLE",
+					"RecordId":   rec.RecordId,
+				}); retryErr != nil && wasDisabled {
+					return fmt.Errorf("DNSPod 重新启用解析失败，请检查记录")
+				}
+			} else {
 				return fmt.Errorf("DNSPod 更新解析 TTL 失败，请检查记录")
 			}
 		}
@@ -408,7 +468,11 @@ func syncHuaweiWithTTL(ctx context.Context, c hwDNS, zone, host string, ips []st
 			return fmt.Errorf("该主机的解析记录不唯一")
 		}
 		item.Id = r.Id
-		if slices.Equal(r.Records, ips) && (ttl <= 0 || r.Ttl == effectiveTTL) {
+		curSorted := slices.Clone(r.Records)
+		wantSorted := slices.Clone(ips)
+		slices.Sort(curSorted)
+		slices.Sort(wantSorted)
+		if slices.Equal(curSorted, wantSorted) && (ttl <= 0 || r.Ttl == effectiveTTL) {
 			return nil
 		}
 	}

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/clawpai/CDT-ecs/internal/app"
+	"github.com/clawpai/CDT-ecs/internal/notify"
 )
 
 func (s *Server) integrationConfig(result map[string]any, m map[string]string) {
@@ -223,8 +225,19 @@ func (s *Server) remoteBackup(ctx context.Context, manual bool) error {
 	m := s.Store.Settings()
 	now := app.BillingNow(time.Now())
 	day := now.Format("2006-01-02")
-	if !manual && (m["backup_enabled"] != "1" || now.Format("15:04") < m["backup_time"] || m["backup_day"] == day) {
-		return nil
+	if !manual {
+		if m["backup_enabled"] != "1" || now.Format("15:04") < m["backup_time"] || m["backup_day"] == day {
+			return nil
+		}
+		// Retry up to 3 times with 15-minute spacing when today's automatic backup fails.
+		failDay := m["backup_fail_day"]
+		failCount, _ := strconv.Atoi(m["backup_fail_count"])
+		failAt, _ := strconv.ParseInt(m["backup_fail_at"], 10, 64)
+		if failDay == day {
+			if failCount >= 3 || (failAt > 0 && now.Unix()-failAt < 15*60) {
+				return nil
+			}
+		}
 	}
 	cfg := map[string]any{"Ddns": map[string]any{}}
 	s.integrationConfig(cfg, m)
@@ -235,18 +248,46 @@ func (s *Server) remoteBackup(ctx context.Context, manual bool) error {
 	if err = target.validate(); err != nil {
 		return err
 	}
-	if !manual {
-		if err = s.Store.SetSetting("backup_day", day); err != nil {
-			return err
-		}
-	}
 	err = s.sendBackup(ctx, target, now)
-	status := now.Format("2006-01-02 15:04") + " 已上传"
 	if err != nil {
-		status = now.Format("2006-01-02 15:04") + " 失败 · " + err.Error()
+		status := now.Format("2006-01-02 15:04") + " 失败 · " + err.Error()
+		_ = s.Store.SetSetting("backup_status", status)
+		if !manual {
+			failCount := 1
+			if m["backup_fail_day"] == day {
+				prev, _ := strconv.Atoi(m["backup_fail_count"])
+				failCount = prev + 1
+			}
+			_ = s.Store.SetSettings(map[string]string{
+				"backup_fail_day":   day,
+				"backup_fail_count": strconv.Itoa(failCount),
+				"backup_fail_at":    strconv.FormatInt(now.Unix(), 10),
+			})
+			if failCount >= 3 {
+				s.dispatchEvent(ctx, notify.Event{
+					Title:   "远程自动备份失败告警",
+					Summary: fmt.Sprintf("%s 连续 3 次远程备份失败：%s", day, err.Error()),
+					Text:    fmt.Sprintf("【ECS 控制台】远程自动备份失败\n日期: %s\n方式: %s\n失败原因: %s\n提示: 请检查 WebDAV/S3 凭据、网络连通性及存储桶配额，必要时手动触发「立即备份」。", day, strings.ToUpper(target.Provider), err.Error()),
+					Fields:  map[string]string{"reason": "remote_backup_fail"},
+				})
+			}
+		}
+		return err
 	}
-	_ = s.Store.SetSetting("backup_status", status)
-	return err
+	// Only mark today's automatic backup completed AFTER upload succeeds!
+	updates := map[string]string{
+		"backup_status":     now.Format("2006-01-02 15:04") + " 已上传",
+		"backup_fail_count": "0",
+		"backup_fail_at":    "0",
+	}
+	if !manual {
+		updates["backup_day"] = day
+	}
+	_ = s.Store.SetSettings(updates)
+	if prevFail, _ := strconv.Atoi(m["backup_fail_count"]); prevFail > 0 {
+		s.Store.AddLog("info", "远程自动备份已恢复成功")
+	}
+	return nil
 }
 
 func (s *Server) sendBackup(ctx context.Context, t backupDestination, now time.Time) error {

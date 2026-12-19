@@ -128,12 +128,45 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 
 	cdtLines := make([]string, 0, len(groups))
 	billingLines := make([]string, 0, len(groups))
-	cycle := app.BillingNow(time.Now()).Format("2006-01")
+	expiryLines := make([]string, 0)
+	// Use reportDay's billing cycle so the 1st-of-month summary reflects the prior month accurately.
+	cycle := reportDay.Format("2006-01")
 	enableBilling := w.Store.GetSetting("enable_billing", "0") == "1"
 
 	seen := map[string]bool{}
 	billed := map[string]bool{}
 	for _, group := range groups {
+		// Collect billing summary independently of CDT pool deduplication so a second
+		// billing account sharing a pool ID is never skipped.
+		if enableBilling {
+			scopeKey := app.BillingScopeKey(group.AccessKeyID, group.SiteType)
+			identity := app.AccountBillingIdentity(group.Owner, group.AccessKeyID, group.SiteType)
+			if !billed[identity] {
+				billed[identity] = true
+				balStr, costStr, rdStr := "--", "--", ""
+				balCur := map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(group.SiteType) == "international"]
+				costCur := balCur
+				if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
+					balStr = fmt.Sprintf("%.2f", numberValue(cached["balance"]))
+					if c := stringValue(cached["currency"]); c != "" {
+						balCur = c
+					}
+				}
+				if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 24*time.Hour); ok {
+					costStr = fmt.Sprintf("%.3f", numberValue(cached["monthly_cost"]))
+					if c := stringValue(cached["currency"]); c != "" {
+						costCur = c
+					}
+					if rd := numberValue(cached["round_down_discount"]); rd != 0 {
+						rdStr = fmt.Sprintf("（官方抹零 %.4f）", rd)
+					}
+				}
+				if balStr != "--" || costStr != "--" {
+					billingLines = append(billingLines, fmt.Sprintf("- %s：余额 %s %s / %s消费 %s %s%s", groupLabel(group), balStr, balCur, cycle, costStr, costCur, rdStr))
+				}
+			}
+		}
+
 		if id := group.PoolID(); id != "" && seen[id] {
 			continue
 		} else {
@@ -159,35 +192,22 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 			complete = false
 			cdtLines = append(cdtLines, fmt.Sprintf("- %s：%.2f GB/额度未设置", groupLabel(group), traffic))
 		}
-
-		if enableBilling {
-			scopeKey := app.BillingScopeKey(group.AccessKeyID, group.SiteType)
-			identity := app.AccountBillingIdentity(group.Owner, group.AccessKeyID, group.SiteType)
-			if billed[identity] {
-				continue
-			}
-			billed[identity] = true
-			balStr, costStr, rdStr := "--", "--", ""
-			currency := map[bool]string{true: "USD", false: "CNY"}[app.NormalizeSiteType(group.SiteType) == "international"]
-			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "balance", "", 24*time.Hour); ok {
-				balStr = fmt.Sprintf("%.2f", numberValue(cached["balance"]))
-				if c := stringValue(cached["currency"]); c != "" {
-					currency = c
-				}
-			}
-			if cached, ok := w.Store.GetSharedBillingCache(scopeKey, "bill_overview", cycle, 24*time.Hour); ok {
-				costStr = fmt.Sprintf("%.3f", numberValue(cached["monthly_cost"]))
-				if rd := numberValue(cached["round_down_discount"]); rd != 0 {
-					rdStr = fmt.Sprintf("（官方抹零 %.4f）", rd)
-				}
-			}
-			if balStr != "--" || costStr != "--" {
-				billingLines = append(billingLines, fmt.Sprintf("- %s：余额 %s %s / 本月消费 %s %s%s", groupLabel(group), balStr, currency, costStr, currency, rdStr))
-			}
-		}
 	}
 	if len(cdtLines) == 0 {
 		cdtLines = append(cdtLines, "- 暂无有效 CDT 账号数据")
+	}
+
+	// Highlight PrePaid instances expiring within 14 days.
+	nowBJ := app.BillingNow(time.Now())
+	for _, a := range accounts {
+		if a.ExpiredTime != "" && strings.EqualFold(a.InstanceChargeType, "PrePaid") {
+			if exp, ok := cloud.ParseAliyunTime(a.ExpiredTime); ok {
+				days := int(exp.Sub(nowBJ).Hours() / 24)
+				if days >= 0 && days <= 14 {
+					expiryLines = append(expiryLines, fmt.Sprintf("- %s：包年包月剩余约 %d 天到期 (%s)", accountLabel(a), days, app.BillingNow(exp).Format("2006-01-02")))
+				}
+			}
+		}
 	}
 
 	status := "完整"
@@ -204,7 +224,10 @@ func (w *Worker) dailyTrafficEvent(ctx context.Context, reportDay time.Time) (no
 		strings.Join(cdtLines, "\n"),
 	}
 	if len(billingLines) > 0 {
-		sections = append(sections, "", "账户余额与本月消费：", strings.Join(billingLines, "\n"))
+		sections = append(sections, "", "账户余额与当期消费：", strings.Join(billingLines, "\n"))
+	}
+	if len(expiryLines) > 0 {
+		sections = append(sections, "", "即将到期提醒（14 天内）：", strings.Join(expiryLines, "\n"))
 	}
 	sections = append(sections, "", "数据状态："+status)
 	text := strings.Join(sections, "\n")

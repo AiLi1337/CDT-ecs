@@ -730,7 +730,16 @@ h2 .sticker{width:23px;height:23px}
 .owner-chip.owner-keepalive{color:var(--live);border-color:color-mix(in srgb,var(--live) 35%,var(--border))}
 .owner-chip.owner-shift,.owner-chip.owner-balance,.owner-chip.owner-budget,.owner-chip.owner-failover,.owner-chip.owner-runtime{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 38%,var(--border))}
 .owner-chip.duty{background:color-mix(in srgb,var(--accent) 13%,var(--glass))}
-.domain-chip{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:6px;font-size:11px;background:var(--glass);border:1px solid var(--border);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.domain-chip{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:6px;font-size:11px;background:var(--glass);border:1px solid var(--border);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;line-height:1.45;transition:border-color .15s,color .15s,background-color .15s,transform .12s}
+button.domain-chip:not([aria-disabled="true"]),button.copy-tag:not([aria-disabled="true"]),button.copy-domain{cursor:pointer}
+button.domain-chip:not([aria-disabled="true"]):hover{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--glass))}
+button.domain-chip:not([aria-disabled="true"]):active,button.copy-tag:not([aria-disabled="true"]):active,button.copy-domain:active{transform:scale(.97)}
+button.copy-tag{border:0;transition:filter .15s,transform .12s}
+button.copy-tag:not([aria-disabled="true"]):hover{filter:brightness(1.06);text-decoration:underline;text-underline-offset:2px}
+.copy-domain{display:inline-flex;align-items:center;gap:5px;padding:2px 6px;margin:-2px -6px;border-radius:6px;color:inherit;font:inherit;text-align:left;background:transparent;border:1px solid transparent;transition:color .15s,background-color .15s,border-color .15s,transform .12s}
+.copy-domain:hover{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent);border-color:color-mix(in srgb,var(--accent) 28%,transparent)}
+.copy-domain .copy-hint{width:13px;height:13px;opacity:.48;flex:none;transition:opacity .15s}
+.copy-domain:hover .copy-hint{opacity:1}
 .inst-card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;padding:14px}
 .inst-card{display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:14px;border:1px solid var(--border);background:var(--glass);transition:border-color .15s,transform .15s}
 .inst-card[draggable="true"]{cursor:grab}

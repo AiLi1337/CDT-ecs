@@ -365,6 +365,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.serveTemplate(w, r)
 		return
 	}
+	if action == "" && r.URL.Path == "/favicon.ico" {
+		s.serveFavicon(w, r)
+		return
+	}
 	if action == "" && strings.HasPrefix(r.URL.Path, "/static/") {
 		s.serveStatic(w, r)
 		return
@@ -589,9 +593,71 @@ func (s *Server) serveTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = w.Write(rawData)
 }
+func (s *Server) serveFavicon(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.TrimSpace(s.Template) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	staticDir := filepath.Join(filepath.Dir(s.Template), "static")
+	root, err := os.OpenRoot(staticDir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer root.Close()
+	data, err := root.ReadFile("favicon.ico")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(data)
+}
+
+func validLogoPreset(id string) string {
+	switch strings.TrimSpace(id) {
+	case "umaru", "play", "wave", "nap", "wink", "chips", "cola", "star", "shades", "book", "laptop", "coin", "clock", "shield", "tools", "blush":
+		return strings.TrimSpace(id)
+	default:
+		return "umaru"
+	}
+}
+
+func (s *Server) saveLogoPreset(w http.ResponseWriter, data map[string]any) {
+	preset := validLogoPreset(stringValue(data["preset"]))
+	if err := s.Store.SetSetting("app_logo_preset", preset); err != nil {
+		s.error(w, http.StatusInternalServerError, "保存全局 Logo 预设失败")
+		return
+	}
+	if bool01(data["clearCustom"]) == "1" {
+		_ = s.Store.SetSetting("app_logo_url", "")
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "preset": preset})
+}
+
 func (s *Server) checkInit(w http.ResponseWriter) {
 	passkeyCount := s.Store.PasskeyCount()
-	s.json(w, 200, map[string]any{"initialized": s.Store.IsInitialized(), "password_login_enabled": s.passwordLoginEnabled(), "passkey_enabled": passkeyCount > 0, "passkey_count": passkeyCount, "brand": map[string]any{"name": s.Store.GetSetting("app_name", "ECS 控制台"), "logo_url": s.Store.GetSetting("app_logo_url", "")}})
+	s.json(w, 200, map[string]any{
+		"initialized":            s.Store.IsInitialized(),
+		"password_login_enabled": s.passwordLoginEnabled(),
+		"passkey_enabled":        passkeyCount > 0,
+		"passkey_count":          passkeyCount,
+		"brand": map[string]any{
+			"name":        s.Store.GetSetting("app_name", "ECS 控制台"),
+			"logo_url":    s.Store.GetSetting("app_logo_url", ""),
+			"logo_preset": validLogoPreset(s.Store.GetSetting("app_logo_preset", "umaru")),
+		},
+	})
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
@@ -720,6 +786,10 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.restoreBackup(w, r)
 		return
 	}
+	if action == "preview_backup" {
+		s.previewBackup(w, r)
+		return
+	}
 	if action == "passkey_register_finish" {
 		s.passkeyRegisterFinish(w, r)
 		return
@@ -768,6 +838,46 @@ func (s *Server) authenticatedAction(w http.ResponseWriter, r *http.Request, act
 		s.setProbeModeAction(w, data)
 	case "delete_probe":
 		s.deleteProbeAction(w, data)
+	case "calibrate_probe":
+		s.calibrateProbeAction(w, r, data)
+	case "verify_dns_record":
+		s.verifyDNSRecord(w, r, data)
+	case "get_account_assets":
+		s.getAccountAssets(w, r, data)
+	case "estimate_ecs_price":
+		s.estimateECSPrice(w, r, data)
+	case "get_spot_price_radar":
+		s.getSpotPriceRadar(w, r, data)
+	case "get_security_group_rules":
+		s.getSecurityGroupRules(w, r, data)
+	case "add_security_group_rule":
+		s.addSecurityGroupRule(w, r, data)
+	case "revoke_security_group_rule":
+		s.revokeSecurityGroupRule(w, r, data)
+	case "modify_instance_attr":
+		s.modifyInstanceAttr(w, r, data)
+	case "set_auto_release_time":
+		s.setAutoReleaseTime(w, r, data)
+	case "list_instance_snapshots":
+		s.listInstanceSnapshots(w, r, data)
+	case "create_temp_snapshot":
+		s.createTempSnapshot(w, r, data)
+	case "reset_disk_snapshot":
+		s.resetDiskSnapshot(w, r, data)
+	case "replace_system_disk":
+		s.replaceSystemDiskAction(w, r, data)
+	case "cloud_assistant_status":
+		s.cloudAssistantStatus(w, r, data)
+	case "cloud_assistant_exec":
+		s.cloudAssistantExec(w, r, data)
+	case "get_instance_metrics":
+		s.getInstanceMetrics(w, r, data)
+	case "simulate_budget_rotation":
+		s.simulateBudgetRotation(w, r, data)
+	case "batch_test_accounts":
+		s.batchTestAccounts(w, r)
+	case "save_logo_preset":
+		s.saveLogoPreset(w, data)
 	case "preview_eip_replace":
 		s.previewEIPReplace(w, r, data)
 	case "start_eip_replace":
@@ -1049,10 +1159,18 @@ func (s *Server) config(w http.ResponseWriter) {
 		"keep_alive":         settings["keep_alive"] == "1",
 		"monthly_auto_start": settings["monthly_auto_start"] == "1",
 		"api_interval":       numberString(settings["api_interval"], 600),
-		"reconcile_offset":   numberString(settings["reconcile_offset"], 0),
-		"public_url":         settings["public_url"],
-		"enable_billing":     settings["enable_billing"] == "1",
-		"AppBrand":           map[string]any{"name": fallback(settings["app_name"], "ECS 控制台"), "logo_url": settings["app_logo_url"]},
+		"reconcile_offset":        numberString(settings["reconcile_offset"], 0),
+		"public_url":              settings["public_url"],
+		"enable_billing":          settings["enable_billing"] == "1",
+		"auto_orphan_audit":       settings["auto_orphan_audit"] == "1",
+		"probe_offline_seconds":   numberString(settings["probe_offline_seconds"], 600),
+		"alert_dedup_seconds":     numberString(settings["alert_dedup_seconds"], 0),
+		"alert_storm_threshold":   numberString(settings["alert_storm_threshold"], 3),
+		"cloud_assistant_enabled": settings["cloud_assistant_enabled"] == "1",
+		"eip_verify_port":         numberString(settings["eip_verify_port"], 0),
+		"eip_verify_proto":        fallback(settings["eip_verify_proto"], "tcp"),
+		"bill_spike_pct":          numberString(settings["bill_spike_pct"], 200),
+		"AppBrand":           map[string]any{"name": fallback(settings["app_name"], "ECS 控制台"), "logo_url": settings["app_logo_url"], "logo_preset": validLogoPreset(settings["app_logo_preset"])},
 		"Notification":       notificationSettings(settings),
 		"Ddns":               map[string]any{"enabled": settings["ddns_enabled"] == "1", "provider": fallback(settings["ddns_provider"], "cloudflare"), "domain": settings["ddns_domain"], "cloudflare": map[string]any{"zone_id": settings["ddns_cf_zone_id"], "token": masked(settings["ddns_cf_token"]), "proxied": settings["ddns_cf_proxied"] == "1"}},
 		"Accounts":           []any{},
@@ -1519,6 +1637,11 @@ func (s *Server) status(w http.ResponseWriter) {
 				"source":         p.Source,
 				"lastReportAt":   p.LastReportAt,
 				"outlierIgnored": !guardOK,
+				"cpuPct":         p.CPUPct,
+				"memPct":         p.MemPct,
+				"diskPct":        p.DiskPct,
+				"load1":          p.Load1,
+				"uptimeSec":      p.UptimeSec,
 			}
 			if p.Online && sameMonthStamp && p.BillingMonth == curMonth && guardOK && p.EffectiveGB > effectiveUsed {
 				effectiveUsed = p.EffectiveGB
@@ -1556,6 +1679,7 @@ func (s *Server) status(w http.ResponseWriter) {
 			"trafficStop": attempt.Phase,
 			"id":          a.ID, "accountId": a.ID, "instanceId": a.InstanceID, "instanceName": a.InstanceName,
 			"instanceType": a.InstanceType, "instanceChargeType": a.InstanceChargeType,
+			"expiredTime": a.ExpiredTime, "autoReleaseTime": a.AutoReleaseTime, "deletionProtection": a.DeletionProtection,
 			"spotStrategy": a.SpotStrategy, "spotPriceLimit": a.SpotPriceLimit,
 			"cpu": a.CPU, "memory": a.Memory, "osName": a.OSName,
 			"region": a.RegionID, "regionId": a.RegionID, "regionName": a.RegionID, "zoneId": a.ZoneID,
@@ -1891,6 +2015,62 @@ func (s *Server) saveConfigWithSession(data map[string]any, currentSessionID str
 	if hasPublicURL {
 		updates["public_url"] = normalizedPublicURL
 	}
+	if _, ok := data["auto_orphan_audit"]; ok {
+		updates["auto_orphan_audit"] = bool01(data["auto_orphan_audit"])
+	}
+	if _, ok := data["probe_offline_seconds"]; ok {
+		sec := number(data["probe_offline_seconds"], 600)
+		if sec < 0 {
+			sec = 0
+		} else if sec > 0 && sec < 300 {
+			sec = 300
+		}
+		updates["probe_offline_seconds"] = strconv.Itoa(sec)
+	}
+	if _, ok := data["alert_dedup_seconds"]; ok {
+		sec := number(data["alert_dedup_seconds"], 120)
+		if sec < 0 {
+			sec = 0
+		} else if sec > 3600 {
+			sec = 3600
+		}
+		updates["alert_dedup_seconds"] = strconv.Itoa(sec)
+	}
+	if _, ok := data["alert_storm_threshold"]; ok {
+		th := number(data["alert_storm_threshold"], 3)
+		if th < 0 {
+			th = 0
+		} else if th > 20 {
+			th = 20
+		}
+		updates["alert_storm_threshold"] = strconv.Itoa(th)
+	}
+	if _, ok := data["cloud_assistant_enabled"]; ok {
+		updates["cloud_assistant_enabled"] = bool01(data["cloud_assistant_enabled"])
+	}
+	if _, ok := data["eip_verify_port"]; ok {
+		pt := number(data["eip_verify_port"], 0)
+		if pt < 0 || pt > 65535 {
+			pt = 0
+		}
+		updates["eip_verify_port"] = strconv.Itoa(pt)
+	}
+	if _, ok := data["eip_verify_proto"]; ok {
+		proto := strings.ToLower(strings.TrimSpace(stringValue(data["eip_verify_proto"])))
+		if proto != "tcp" && proto != "http" && proto != "https" {
+			proto = "tcp"
+		}
+		updates["eip_verify_proto"] = proto
+	}
+	if _, ok := data["bill_spike_pct"]; ok {
+		pct := number(data["bill_spike_pct"], 200)
+		if pct < 120 {
+			pct = 120
+		} else if pct > 1000 {
+			pct = 1000
+		}
+		updates["bill_spike_pct"] = strconv.Itoa(pct)
+	}
 	s.Store.ActionMu.Lock()
 	if !passwordLoginEnabled && s.Store.PasskeyCount() == 0 {
 		s.Store.ActionMu.Unlock()
@@ -1911,6 +2091,9 @@ func (s *Server) saveConfigWithSession(data map[string]any, currentSessionID str
 		}
 		_ = s.Store.SetSetting("app_name", brandName)
 		_ = s.Store.SetSetting("app_logo_url", logoURL)
+		if rawPreset, hasPreset := brand["logo_preset"]; hasPreset {
+			_ = s.Store.SetSetting("app_logo_preset", validLogoPreset(stringValue(rawPreset)))
+		}
 	}
 	if err := s.saveIntegrations(data); err != nil {
 		return err
@@ -3444,7 +3627,7 @@ func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request) bool {
 }
 func (s *Server) mutating(a string) bool {
 	switch a {
-	case "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "consume_ecs_create_task", "fetch_instances", "test_account", "preview_ecs_create", "get_bill_details", "get_vnc_url", "get_ecs_disk_options", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "rename_passkey", "delete_passkey", "create_backup", "restore_backup", "create_probe_token", "set_probe_mode", "delete_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "budget_rotation_group", "probe_rotation_health", "rotation_wizard_preflight", "apply_rotation_wizard", "refresh_billing", "scan_orphan_resources", "cleanup_orphan_resource", "test_dns_connection", "batch_instance_action", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "retry_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now":
+	case "save_insights", "set_maintenance", "upload_backup", "discover_regions", "simulate_traffic", "save_config", "upload_logo", "clear_logs", "logout", "create_ecs", "consume_ecs_create_task", "fetch_instances", "test_account", "preview_ecs_create", "get_bill_details", "get_vnc_url", "get_ecs_disk_options", "control_instance", "reboot_instance", "modify_bandwidth", "recover_soft_breaker", "delete_instance", "replace_instance_ip", "refresh_account", "sync_account_group", "sync_instances", "restore_schedule_block", "send_test_email", "send_test_telegram", "send_test_webhook", "send_test_bark", "passkey_register_start", "passkey_register_finish", "rename_passkey", "delete_passkey", "create_backup", "restore_backup", "preview_backup", "create_probe_token", "set_probe_mode", "delete_probe", "calibrate_probe", "save_spot_template", "delete_spot_template", "trigger_spot_rebuild", "save_rotation_group", "delete_rotation_group", "switch_rotation_group", "balance_rotation_group", "budget_rotation_group", "probe_rotation_health", "rotation_wizard_preflight", "apply_rotation_wizard", "refresh_billing", "scan_orphan_resources", "cleanup_orphan_resource", "test_dns_connection", "verify_dns_record", "batch_instance_action", "create_api_key", "revoke_api_key", "revoke_session", "revoke_other_sessions", "start_eip_replace", "rollback_eip_replace", "retry_eip_replace", "release_old_eip", "save_keepalive", "delete_keepalive", "set_preferred_stop_mode", "reorder_instances", "save_dns_record", "bind_dns_record", "delete_dns_record", "reorder_dns_records", "sync_dns_record", "sync_all_dns_records", "run_monitor_now", "get_account_assets", "estimate_ecs_price", "get_spot_price_radar", "get_security_group_rules", "add_security_group_rule", "revoke_security_group_rule", "modify_instance_attr", "set_auto_release_time", "list_instance_snapshots", "create_temp_snapshot", "reset_disk_snapshot", "replace_system_disk", "cloud_assistant_status", "cloud_assistant_exec", "get_instance_metrics", "simulate_budget_rotation", "batch_test_accounts", "save_logo_preset":
 		return true
 	}
 	return false
@@ -3456,7 +3639,8 @@ func (s *Server) json(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 func (s *Server) error(w http.ResponseWriter, status int, message string) {
-	s.json(w, status, map[string]any{"success": false, "error": message, "message": message})
+	safe := app.RedactLogMessage(message)
+	s.json(w, status, map[string]any{"success": false, "error": safe, "message": safe})
 }
 func (s *Server) cloudUnavailable(w http.ResponseWriter) {
 	s.error(w, 503, "云客户端未配置，请设置阿里云凭据后重试")

@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/clawpai/CDT-ecs/internal/app"
+	"github.com/clawpai/CDT-ecs/internal/notify"
 )
 
 // --- One-Click EIP Replacement Wizard ---
@@ -286,6 +289,50 @@ func (s *Server) syncAllDNSRecords(w http.ResponseWriter) {
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"success": true, "synced": count, "message": "已完成全部绑定域名的解析同步"})
+}
+
+func (s *Server) verifyDNSRecord(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	domain := strings.TrimSpace(stringValue(data["domain"]))
+	proxied := truthy(data["proxied"])
+	var expectedIPs []string
+	if rawIPs, ok := data["expectedIps"].([]any); ok {
+		for _, v := range rawIPs {
+			if ip := strings.TrimSpace(stringValue(v)); ip != "" {
+				expectedIPs = append(expectedIPs, ip)
+			}
+		}
+	}
+	if id := int64(number(data["id"], 0)); id > 0 {
+		recs, err := s.Store.ListDNSRecords()
+		if err == nil {
+			for _, rec := range recs {
+				if rec.ID == id {
+					domain = rec.Record
+					proxied = rec.Proxied
+					if len(expectedIPs) == 0 && strings.TrimSpace(rec.LastIP) != "" {
+						for _, part := range strings.Split(rec.LastIP, ",") {
+							if ip := strings.TrimSpace(part); ip != "" {
+								expectedIPs = append(expectedIPs, ip)
+							}
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	if domain == "" {
+		s.error(w, http.StatusBadRequest, "缺少待校验的域名")
+		return
+	}
+	vCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	res, err := notify.VerifyDNSOverDoH(vCtx, domain, expectedIPs, proxied)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": res})
 }
 
 // --- Manual Full Monitor Patrol Trigger ---

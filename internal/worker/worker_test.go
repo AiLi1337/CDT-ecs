@@ -705,7 +705,7 @@ func TestTelegramMenuUsesCompactDrillDownLayout(t *testing.T) {
 	}
 
 	main := w.mainKeyboard()["inline_keyboard"].([][]map[string]string)
-	if len(main) != 3 || len(main[0]) != 2 || main[0][0]["callback_data"] != "m:traffic" || main[0][1]["callback_data"] != "m:list:1" || main[1][0]["callback_data"] != "m:rotations" || main[1][1]["callback_data"] != "m:billing" {
+	if len(main) != 4 || len(main[0]) != 2 || main[0][0]["callback_data"] != "m:traffic" || main[0][1]["callback_data"] != "m:list:1" || main[1][0]["callback_data"] != "m:rotations" || main[1][1]["callback_data"] != "m:billing" || main[2][0]["callback_data"] != "m:orphans" || main[2][1]["callback_data"] != "m:probes" {
 		t.Fatalf("unexpected main menu layout: %#v", main)
 	}
 

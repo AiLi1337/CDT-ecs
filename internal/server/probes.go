@@ -268,7 +268,7 @@ TZEOF
   fi
 fi
 
-# Interactive cloud-reading offset calibration when running interactively and --offset is omitted.
+# Interactive or non-interactive cloud-reading offset calibration when --offset is omitted.
 if [ -z "$OFFSET_GB" ] && command -v curl >/dev/null 2>&1; then
   CFG_JSON=$(curl -fsS -m 6 "${BASE_URL}/api/probe/config" -H "Authorization: Bearer ${TOKEN}" 2>/dev/null || true)
   API_GB=$(printf '%s' "$CFG_JSON" | sed -n 's/.*"api_gb":\([0-9.][0-9.]*\).*/\1/p')
@@ -277,6 +277,9 @@ if [ -z "$OFFSET_GB" ] && command -v curl >/dev/null 2>&1; then
     printf "当前面板云端已记录流量约 %s GB，输入本月初始校准偏移 GB [回车默认 %s]: " "$API_GB" "$API_GB" > /dev/tty
     read -r USER_OFFSET < /dev/tty || USER_OFFSET=""
     OFFSET_GB="${USER_OFFSET:-$API_GB}"
+  else
+    # Non-interactive pipe (curl | sh): automatically inherit cloud baseline!
+    OFFSET_GB="$API_GB"
   fi
 fi
 
@@ -357,7 +360,7 @@ RX_MONTHLY="$ACC_RX"
 SOURCE="procfs"
 
 if command -v vnstat >/dev/null 2>&1; then
-  ONELINE=$(TZ=Asia/Shanghai vnstat --oneline b -i "$IFACE" 2>/dev/null || true)
+  ONELINE=$(LC_ALL=C TZ=Asia/Shanghai vnstat --oneline b -i "$IFACE" 2>/dev/null || true)
   if [ -n "$ONELINE" ]; then
     VN_PAIR=$(printf '%s' "$ONELINE" | awk -F';' -v m="$MONTH" '
       NF >= 10 && index($8, m) == 1 && $9 ~ /^[0-9]+$/ && $10 ~ /^[0-9]+$/ { print $9, $10 }
@@ -397,8 +400,28 @@ EOF
 
 HOST=$(hostname 2>/dev/null | tr -dc 'A-Za-z0-9._-' || echo unknown)
 SAFE_IFACE=$(printf '%s' "$IFACE" | tr -dc 'A-Za-z0-9._:-')
-PAYLOAD=$(printf '{"month":"%s","iface":"%s","hostname":"%s","source":"%s","tx_bytes":%s,"rx_bytes":%s,"rate_bps":%s%s}' \
-  "$MONTH" "$SAFE_IFACE" "$HOST" "$SOURCE" "$TX_MONTHLY" "$RX_MONTHLY" "$RATE_BPS" "$OFFSET_FIELD")
+
+# Lightweight POSIX /proc telemetry piggyback (CPU, Mem, Root Disk, Load1, Uptime).
+TELE_FIELDS=""
+LOAD1=$(awk '{print $1}' /proc/loadavg 2>/dev/null | awk '/^[0-9]+(\.[0-9]+)?$/{print $0}' || true)
+UP_SEC=$(awk '{printf "%.0f", $1}' /proc/uptime 2>/dev/null | awk '/^[0-9]+$/{print $0}' || true)
+MEM_PCT=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} END{if(t>0){avail=(a>0?a:f); printf "%.1f", (t-avail)*100/t}}' /proc/meminfo 2>/dev/null || true)
+DISK_PCT=$(LC_ALL=C df -Pk / 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5); if($5 ~ /^[0-9]+$/) print $5}' || true)
+CPU_PCT=""
+CPU_LINE1=$(awk 'NR==1{print $2+$3+$4, $2+$3+$4+$5+$6+$7+$8}' /proc/stat 2>/dev/null || true)
+if [ -n "$CPU_LINE1" ]; then
+  sleep 1
+  CPU_LINE2=$(awk 'NR==1{print $2+$3+$4, $2+$3+$4+$5+$6+$7+$8}' /proc/stat 2>/dev/null || true)
+  CPU_PCT=$(awk -v l1="$CPU_LINE1" -v l2="$CPU_LINE2" 'BEGIN{split(l1,a," "); split(l2,b," "); dt=b[2]-a[2]; du=b[1]-a[1]; if(dt>0) printf "%.1f", (du*100)/dt}' 2>/dev/null || true)
+fi
+if [ -n "$CPU_PCT" ]; then TELE_FIELDS="${TELE_FIELDS},\"cpu_pct\":${CPU_PCT}"; fi
+if [ -n "$MEM_PCT" ]; then TELE_FIELDS="${TELE_FIELDS},\"mem_pct\":${MEM_PCT}"; fi
+if [ -n "$DISK_PCT" ]; then TELE_FIELDS="${TELE_FIELDS},\"disk_pct\":${DISK_PCT}"; fi
+if [ -n "$LOAD1" ]; then TELE_FIELDS="${TELE_FIELDS},\"load1\":${LOAD1}"; fi
+if [ -n "$UP_SEC" ]; then TELE_FIELDS="${TELE_FIELDS},\"uptime_sec\":${UP_SEC}"; fi
+
+PAYLOAD=$(printf '{"month":"%s","iface":"%s","hostname":"%s","source":"%s","tx_bytes":%s,"rx_bytes":%s,"rate_bps":%s%s%s}' \
+  "$MONTH" "$SAFE_IFACE" "$HOST" "$SOURCE" "$TX_MONTHLY" "$RX_MONTHLY" "$RATE_BPS" "$OFFSET_FIELD" "$TELE_FIELDS")
 
 curl -fsS -m 10 -X POST "$PROBE_ENDPOINT" \
   -H "Authorization: Bearer ${PROBE_TOKEN}" \
@@ -639,6 +662,36 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusInternalServerError, "探针上报保存失败: "+err.Error())
 		return
 	}
+	// Record optional piggybacked /proc host telemetry.
+	cpuPct, memPct, diskPct, load1 := -1.0, -1.0, -1.0, -1.0
+	var uptimeSec int64
+	hasTele := false
+	if v, ok := parseStrictNonNegFloat(data["cpu_pct"], 100); ok {
+		cpuPct, hasTele = v, true
+	}
+	if v, ok := parseStrictNonNegFloat(data["mem_pct"], 100); ok {
+		memPct, hasTele = v, true
+	}
+	if v, ok := parseStrictNonNegFloat(data["disk_pct"], 100); ok {
+		diskPct, hasTele = v, true
+	}
+	if v, ok := parseStrictNonNegFloat(data["load1"], 10000); ok {
+		load1, hasTele = v, true
+	}
+	if v, ok := parseStrictNonNegFloat(data["uptime_sec"], 1e10); ok {
+		uptimeSec, hasTele = int64(v), true
+	}
+	if hasTele {
+		_ = s.Store.RecordProbeTelemetry(probe.AccountID, cpuPct, memPct, diskPct, load1, uptimeSec)
+	}
+	if probe.OfflineAlertedAt > 0 {
+		_ = s.Store.SetProbeOfflineAlerted(probe.AccountID, 0)
+		label := probe.InstanceID
+		if account != nil {
+			label = accountDisplay(*account)
+		}
+		s.Store.AddLog("info", fmt.Sprintf("本地流量探针已恢复在线：%s", label))
+	}
 
 	overThreshold := false
 	if accErr == nil && account != nil {
@@ -819,6 +872,92 @@ func (s *Server) deleteProbeAction(w http.ResponseWriter, data map[string]any) {
 		return
 	}
 	s.json(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (s *Server) calibrateProbeAction(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	id := int64(number(data["accountId"], 0))
+	if id <= 0 {
+		s.error(w, http.StatusBadRequest, "实例 ID 无效")
+		return
+	}
+	acc, err := s.Store.Account(id, false)
+	if err != nil || acc == nil {
+		s.error(w, http.StatusNotFound, "实例不存在")
+		return
+	}
+	month := app.BillingNow(time.Now()).Format("2006-01")
+	targetGB := acc.TrafficUsed
+	explicitTarget := false
+	if rawTarget, has := data["targetGb"]; has && rawTarget != nil {
+		v, ok := parseStrictNonNegFloat(rawTarget, 1e9)
+		if !ok {
+			s.error(w, http.StatusBadRequest, "校准目标流量 (targetGb) 格式无效")
+			return
+		}
+		targetGB = v
+		explicitTarget = true
+	} else if s.isSoleCDTPoolMember(*acc) {
+		if cli := s.clientForAccount(*acc); cli != nil {
+			tCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			if cdtGB, cErr := cli.GetTraffic(tCtx, acc.RegionID); cErr == nil && cdtGB > targetGB {
+				targetGB = cdtGB
+			}
+			cancel()
+		}
+	}
+	applied, effectiveGB, err := s.Store.ManualCalibrateProbe(acc.ID, month, targetGB*(1<<30), explicitTarget)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, "探针校准失败: "+err.Error())
+		return
+	}
+	updated, _ := s.Store.GetProbeByAccount(acc.ID)
+	if !applied {
+		s.json(w, http.StatusOK, map[string]any{
+			"success":  true,
+			"applied":  false,
+			"data":     updated,
+			"targetGb": effectiveGB,
+			"message":  fmt.Sprintf("探针当前读数 (%.2f GB) 已不低于云端基准 (%.2f GB)，无需上调", effectiveGB, targetGB),
+		})
+		return
+	}
+	s.Store.AddLog("info", fmt.Sprintf("手动一键校准本地探针：%s 对齐至 %.2f GB", accountDisplay(*acc), targetGB))
+	s.json(w, http.StatusOK, map[string]any{"success": true, "applied": true, "data": updated, "targetGb": targetGB, "message": fmt.Sprintf("探针已对齐至 %.2f GB", targetGB)})
+}
+
+// isSoleCDTPoolMember reports whether acc is the only live instance sharing its
+// Alibaba Cloud CDT pool. Only then is account-wide GetTraffic safe to apply as
+// an individual instance probe calibration baseline.
+func (s *Server) isSoleCDTPoolMember(acc app.Account) bool {
+	groups, err := s.Store.LoadGroups()
+	if err != nil {
+		return false
+	}
+	poolByGroup := make(map[string]string, len(groups))
+	for _, g := range groups {
+		poolByGroup[g.GroupKey] = g.PoolID()
+	}
+	targetPool := poolByGroup[acc.GroupKey]
+	if targetPool == "" {
+		return false
+	}
+	accounts, err := s.Store.LoadAccounts(false)
+	if err != nil {
+		return false
+	}
+	count := 0
+	for _, a := range accounts {
+		if a.InstanceID == "" || a.CloudPresence == "missing" {
+			continue
+		}
+		if poolByGroup[a.GroupKey] == targetPool {
+			count++
+			if count > 1 {
+				return false
+			}
+		}
+	}
+	return count == 1
 }
 
 func (s *Server) helperWorker() *worker.Worker {

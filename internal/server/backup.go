@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,6 +50,7 @@ type restoredBackup struct {
 	SnapshotPath  string
 	EncryptionKey [32]byte
 	Logos         map[string][]byte
+	Manifest      backupManifest
 }
 
 func validateBackupPassword(password string) error {
@@ -143,7 +146,13 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, data map[s
 	_, _ = w.Write(encrypted)
 }
 
-func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
+func (s *Server) previewBackup(w http.ResponseWriter, r *http.Request) {
+	ip := s.remoteIP(r)
+	if !s.allowRate("backup_decrypt:"+ip, 6, 5*time.Minute) || !s.allowRate("backup_decrypt:global", 20, 5*time.Minute) {
+		s.error(w, http.StatusTooManyRequests, "备份解密尝试过于频繁，请 5 分钟后再试")
+		return
+	}
+
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 
@@ -171,6 +180,80 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		s.error(w, http.StatusBadRequest, "备份文件过大")
 		return
 	}
+	sum := sha256.Sum256(encrypted)
+	fileHash := hex.EncodeToString(sum[:])
+
+	tmpDir, err := os.MkdirTemp(s.DataDir, ".ecs-preview-*")
+	if err != nil {
+		s.error(w, http.StatusInternalServerError, "无法创建预检临时目录")
+		return
+	}
+	defer os.RemoveAll(tmpDir)
+	restored, err := extractBackup(encrypted, password, tmpDir)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, "备份解密校验失败: "+err.Error())
+		return
+	}
+	preview, err := s.Store.InspectSnapshot(restored.SnapshotPath, restored.EncryptionKey)
+	if err != nil {
+		s.error(w, http.StatusBadRequest, "快照内容体检失败: "+err.Error())
+		return
+	}
+	preview.CreatedAt = restored.Manifest.CreatedAt
+	preview.AppVersion = restored.Manifest.AppVersion
+	preview.ArchiveSHA256 = fileHash
+	preview.ArchiveBytes = int64(len(encrypted))
+	if len(restored.Logos) > 0 {
+		logoNames := make([]string, 0, len(restored.Logos))
+		for k := range restored.Logos {
+			logoNames = append(logoNames, k)
+		}
+		preview.Logos = logoNames
+	}
+	s.json(w, http.StatusOK, map[string]any{"success": true, "data": preview})
+}
+
+func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
+	ip := s.remoteIP(r)
+	if !s.allowRate("backup_decrypt:"+ip, 6, 5*time.Minute) || !s.allowRate("backup_decrypt:global", 20, 5*time.Minute) {
+		s.error(w, http.StatusTooManyRequests, "备份解密尝试过于频繁，请 5 分钟后再试")
+		return
+	}
+
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+
+	r.Body = http.MaxBytesReader(w, r.Body, backupUploadMaxBytes)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		s.error(w, http.StatusBadRequest, "备份文件过大或格式无效")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	password := r.FormValue("password")
+	if err := validateBackupPassword(password); err != nil {
+		s.error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	file, _, err := r.FormFile("backup")
+	if err != nil {
+		s.error(w, http.StatusBadRequest, "请选择有效的备份文件")
+		return
+	}
+	defer file.Close()
+	encrypted, err := io.ReadAll(io.LimitReader(file, backupUploadMaxBytes+1))
+	if err != nil || len(encrypted) > backupUploadMaxBytes {
+		s.error(w, http.StatusBadRequest, "备份文件过大")
+		return
+	}
+	if expectedHash := strings.TrimSpace(strings.ToLower(r.FormValue("expectedSha256"))); expectedHash != "" {
+		sum := sha256.Sum256(encrypted)
+		if hex.EncodeToString(sum[:]) != expectedHash {
+			s.error(w, http.StatusConflict, "备份文件与预检摘要不一致，请重新预检后再恢复")
+			return
+		}
+	}
 
 	tmpDir, err := os.MkdirTemp(s.DataDir, ".ecs-restore-*")
 	if err != nil {
@@ -179,13 +262,6 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer os.RemoveAll(tmpDir)
 	restored, err := extractBackup(encrypted, password, tmpDir)
-	if err != nil {
-		if trimmed := strings.TrimSpace(password); trimmed != password && validateBackupPassword(trimmed) == nil {
-			if fallbackRestored, fbErr := extractBackup(encrypted, trimmed, tmpDir); fbErr == nil {
-				restored, err = fallbackRestored, nil
-			}
-		}
-	}
 	if err != nil {
 		s.error(w, http.StatusBadRequest, "备份校验失败: "+err.Error())
 		return
@@ -412,6 +488,7 @@ func extractBackup(encrypted []byte, password, tempDir string) (*restoredBackup,
 	if !manifestFound || manifest.Format != "ecs-controller-backup" || manifest.Version != 1 || !keyFound || result.SnapshotPath == "" {
 		return nil, fmt.Errorf("备份版本或内容不完整")
 	}
+	result.Manifest = manifest
 	return result, nil
 }
 

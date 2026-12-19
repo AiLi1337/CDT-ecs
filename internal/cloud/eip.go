@@ -44,6 +44,9 @@ func IsStopChargingUnsupported(err error) bool {
 			"nostock", "chargetypeviolation", "unsupportedfeature",
 			"stopcharging", "economical", "stoppedmode",
 			"operationdenied.nostock", "operationdenied.chargetype",
+			"operationdenied.localdisk", "operationdenied.prepaidinstance",
+			"operationdenied.classicnetwork", "operationdenied.notsupported",
+			"instancechargetype.notsupport",
 		} {
 			if strings.Contains(code, kw) || strings.Contains(msg, kw) {
 				return true

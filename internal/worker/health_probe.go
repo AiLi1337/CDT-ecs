@@ -57,36 +57,71 @@ func (w *Worker) saveRotationHealthStatus(groupID int64, status app.RotationHeal
 	}
 }
 
-func (w *Worker) healthFailedAccountID(groupID int64, now time.Time) int64 {
+func (w *Worker) healthFailedAccountIDs(groupID int64, now time.Time) map[int64]int64 {
+	out := map[int64]int64{}
 	if w.Store == nil {
-		return 0
+		return out
 	}
 	raw := w.Store.GetSetting(rotHealthFailKey(groupID), "")
 	if raw == "" {
-		return 0
+		return out
 	}
+	nowUnix := now.Unix()
+	var multi map[int64]int64
+	if json.Unmarshal([]byte(raw), &multi) == nil && len(multi) > 0 {
+		for id, until := range multi {
+			if id > 0 && until > nowUnix {
+				out[id] = until
+			}
+		}
+		return out
+	}
+	// Backward compatibility with legacy single-slot healthFailRecord JSON.
 	var rec healthFailRecord
-	if json.Unmarshal([]byte(raw), &rec) != nil || rec.Until <= now.Unix() {
-		return 0
+	if json.Unmarshal([]byte(raw), &rec) == nil && rec.AccountID > 0 && rec.Until > nowUnix {
+		out[rec.AccountID] = rec.Until
 	}
-	return rec.AccountID
+	return out
+}
+
+func (w *Worker) healthFailedAccountID(groupID int64, now time.Time) int64 {
+	for id := range w.healthFailedAccountIDs(groupID, now) {
+		return id
+	}
+	return 0
 }
 
 func (w *Worker) markHealthFailedAccount(groupID, accountID int64, now time.Time) {
-	if w.Store == nil {
+	if w.Store == nil || accountID <= 0 {
 		return
 	}
-	// Hold health-fail exclusion for 30 minutes so the rotation group moves cleanly
-	// to a standby instead of immediately bouncing back to a broken instance.
-	rec := healthFailRecord{AccountID: accountID, Until: now.Unix() + 1800}
-	if raw, err := json.Marshal(rec); err == nil {
+	// Multi-slot exclusion map (30 min TTL per member) so 3+ node groups do not
+	// bounce back to node A when node B also fails.
+	cur := w.healthFailedAccountIDs(groupID, now)
+	cur[accountID] = now.Unix() + 1800
+	if raw, err := json.Marshal(cur); err == nil {
 		_ = w.Store.SetSetting(rotHealthFailKey(groupID), string(raw))
 	}
 }
 
-func (w *Worker) clearHealthFailedAccount(groupID int64) {
-	if w.Store != nil {
+func (w *Worker) clearHealthFailedAccount(groupID int64, accountID ...int64) {
+	if w.Store == nil {
+		return
+	}
+	if len(accountID) == 0 {
 		_ = w.Store.SetSetting(rotHealthFailKey(groupID), "")
+		return
+	}
+	cur := w.healthFailedAccountIDs(groupID, time.Now())
+	for _, id := range accountID {
+		delete(cur, id)
+	}
+	if len(cur) == 0 {
+		_ = w.Store.SetSetting(rotHealthFailKey(groupID), "")
+		return
+	}
+	if raw, err := json.Marshal(cur); err == nil {
+		_ = w.Store.SetSetting(rotHealthFailKey(groupID), string(raw))
 	}
 }
 
@@ -113,6 +148,9 @@ func probeEndpoint(ctx context.Context, ipStr string, hc app.RotationHealthCheck
 		}
 		_ = conn.Close()
 		return time.Since(start).Milliseconds(), nil
+	}
+	if proto != "http" && proto != "https" {
+		return 0, fmt.Errorf("不支持的探活协议 %q（仅支持 tcp/http/https）", hc.Protocol)
 	}
 	path := strings.TrimSpace(hc.Path)
 	if path == "" {
@@ -186,9 +224,11 @@ func (w *Worker) runRotationHealthChecks(ctx context.Context, now time.Time) {
 		accMap[a.ID] = a
 	}
 
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
 	for _, rg := range groups {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if !rg.Enabled || rg.Plan.HealthCheck == nil || !rg.Plan.HealthCheck.Enabled {
 			continue
@@ -202,8 +242,19 @@ func (w *Worker) runRotationHealthChecks(ctx context.Context, now time.Time) {
 		if prev != nil && prev.LastCheckAt > 0 && now.Unix()-prev.LastCheckAt < int64(interval) {
 			continue
 		}
-		w.probeOneRotationGroup(ctx, rg, accMap, now, false)
+		wg.Add(1)
+		go func(group app.RotationGroup) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			w.probeOneRotationGroup(ctx, group, accMap, now, false)
+		}(rg)
 	}
+	wg.Wait()
 }
 
 // ProbeRotationHealthNow runs an on-demand health check for a rotation group's active node.
@@ -284,6 +335,24 @@ func (w *Worker) probeOneRotationGroup(ctx context.Context, rg app.RotationGroup
 		w.saveRotationHealthStatus(rg.ID, st)
 		return st
 	}
+	// Boot grace window (120s) after a fresh start or recent rotation cutover so
+	// services booting up do not trigger false failovers.
+	if !manual {
+		bootSince := max(target.LastKeepAliveAt, rg.LastSwitchAt)
+		if bootSince > 0 && now.Unix()-bootSince < 120 {
+			st := app.RotationHealthStatus{
+				State:           "paused",
+				TargetAccountID: target.ID,
+				TargetIP:        effectiveAccountIP(target),
+				FailThreshold:   failThreshold,
+				LastCheckAt:     now.Unix(),
+				LastOKAt:        prev.LastOKAt,
+				LastError:       "实例刚启动/切换完成，处于 120 秒启动宽限期内",
+			}
+			w.saveRotationHealthStatus(rg.ID, st)
+			return st
+		}
+	}
 
 	ip := effectiveAccountIP(target)
 	lat, pErr := probeEndpoint(ctx, ip, hc)
@@ -301,8 +370,8 @@ func (w *Worker) probeOneRotationGroup(ctx context.Context, rg app.RotationGroup
 		st.LastOKAt = now.Unix()
 		st.LastError = ""
 		w.saveRotationHealthStatus(rg.ID, st)
-		if w.healthFailedAccountID(rg.ID, now) == target.ID {
-			w.clearHealthFailedAccount(rg.ID)
+		if _, wasFailed := w.healthFailedAccountIDs(rg.ID, now)[target.ID]; wasFailed {
+			w.clearHealthFailedAccount(rg.ID, target.ID)
 		}
 		if prev.ConsecutiveFail >= failThreshold && prev.TargetAccountID == target.ID {
 			w.Store.AddLog("info", fmt.Sprintf("编排组 [%s] 业务探活已恢复正常 (%s · %d ms)", rg.Name, accountLabel(target), lat))
@@ -372,7 +441,7 @@ func (w *Worker) probeOneRotationGroup(ctx context.Context, rg app.RotationGroup
 		w.markHealthFailedAccount(freshRG.ID, target.ID, nowFail)
 		msg, rErr := w.reconcileOneRotationWithOptions(ctx, *freshRG, freshAccMap, nowFail, threshold, shutdownMode, false, false)
 		if rErr != nil {
-			w.clearHealthFailedAccount(freshRG.ID)
+			w.clearHealthFailedAccount(freshRG.ID, target.ID)
 		}
 		w.Store.RotationMu.Unlock()
 		if rErr != nil {
@@ -380,6 +449,56 @@ func (w *Worker) probeOneRotationGroup(ctx context.Context, rg app.RotationGroup
 		} else if msg != "" {
 			w.Store.AddLog("warning", fmt.Sprintf("编排组 [%s] 探活触发自动故障转移: %s", freshRG.Name, msg))
 		}
+	} else if (hc.Action == "swap_eip_confirm" || hc.Action == "swap_eip_auto") && !w.DryRun() && !rg.Plan.Simulate && target.PublicIPMode == "eip" {
+		w.handleBlockedIPEIPSwap(ctx, rg, target, hc.Action, now)
 	}
 	return st
+}
+
+// handleBlockedIPEIPSwap offers guarded semi-auto (Telegram confirm) or auto EIP swap
+// when an instance's public EIP fails repeated reachability probes (daily cap 2, 30m cooldown).
+func (w *Worker) handleBlockedIPEIPSwap(ctx context.Context, rg app.RotationGroup, target app.Account, action string, now time.Time) {
+	if !w.Store.AlertOnce(fmt.Sprintf("eip_auto_cd_%d", target.ID), 1800, now) {
+		return
+	}
+	dayKey := fmt.Sprintf("eip_auto_day_%d_%s", target.ID, app.BillingNow(now).Format("2006-01-02"))
+	count, _ := strconv.Atoi(w.Store.GetSetting(dayKey, "0"))
+	if count >= 2 {
+		w.Store.AddLog("warning", fmt.Sprintf("实例 %s 今日探活自动换 IP 已达上限 (2/2)，跳过触发", accountLabel(target)))
+		return
+	}
+	if action == "swap_eip_auto" {
+		prev, err := w.PreviewEIPReplacement(ctx, target.ID)
+		if err != nil || prev == nil || !prev.CanReplace {
+			reason := ""
+			if err != nil {
+				reason = err.Error()
+			} else if prev != nil {
+				reason = prev.BlockReason
+			}
+			w.Store.AddLog("warning", fmt.Sprintf("探活自动换 IP 预检未通过 [%s]: %s", accountLabel(target), reason))
+			return
+		}
+		if _, err := w.StartEIPReplacement(ctx, target.ID, true, prev.ConfirmToken, false); err != nil {
+			w.Store.AddLog("warning", fmt.Sprintf("探活自动发起换 IP 失败 [%s]: %v", accountLabel(target), err))
+			return
+		}
+		_ = w.Store.SetSetting(dayKey, strconv.Itoa(count+1))
+		w.Store.AddLog("warning", fmt.Sprintf("编排组 [%s] 探活连续失败，已为 %s 自动发起保底换 IP（保留旧 IP，今日 %d/2 次）", rg.Name, accountLabel(target), count+1))
+		return
+	}
+	// Semi-auto mode: push an interactive Telegram one-tap confirmation button if configured.
+	if w.telegramConfigured() {
+		if cli, err := w.telegramClient(); err == nil {
+			chatID := strings.TrimSpace(w.Store.GetSetting("notify_tg_chat_id", ""))
+			token := randomActionToken()
+			_ = w.Store.CreateTelegramActionToken(token, "", chatID, "swap_eip", target.ID, "", 10*time.Minute)
+			msg := fmt.Sprintf("🚨 疑似公网 IP 受阻\n\n编排组：%s\n实例：%s (%s)\n当前 EIP：%s\n\n业务探活已连续失败，是否立即无损更换新 EIP（默认保留旧 IP 支持一键回退）？", rg.Name, accountLabel(target), target.InstanceID, effectiveAccountIP(target))
+			kb := map[string]any{"inline_keyboard": [][]map[string]string{
+				{{"text": "🔄 立即换新 EIP（保留旧 IP）", "callback_data": "m:swapeip:" + token}},
+				{{"text": "取消忽略", "callback_data": "m:cancel:" + token}},
+			}}
+			_ = cli.SendMessage(ctx, chatID, msg, kb)
+		}
+	}
 }
