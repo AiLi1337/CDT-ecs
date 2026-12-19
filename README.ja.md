@@ -4,7 +4,7 @@
 
 # CDT-ECS — Alibaba Cloud ECS & CDT スマート通信量ガード＆マルチノード編排コンソール
 
-**3系統トラフィック遮断 · 複数アカウント月額予算リレー＆4ステップ一括ウィザード · 隠れ課金ヘルスチェック · 定期ヘルスプローブ · 4ステップ無停止 EIP 切替 · 11種類の独立デザインテーマ**
+**3系統トラフィック遮断 · 月額予算リレー＆ドライラン · SG 一時開放＆自宅 DDNS · リアルタイム見積＆Spot レーダー · クーポン/リソースパック · 11種類の独立レイアウト＆専用マスクテーマ**
 
 <p>
   <a href="README.MD">🇨🇳 简体中文</a> &nbsp;|&nbsp;
@@ -15,12 +15,12 @@
 [![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
 [![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
 [![Stack](https://img.shields.io/badge/Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?style=for-the-badge&logo=go&logoColor=white)](#全機能一覧マトリクス)
-[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#4-11種類の独立テーマビジュアルスタジオ)
+[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#5-11種類の独立レイアウトテーマ専用マスク模様グローバルうまるアイコン)
 [![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=for-the-badge)](LICENSE)
 
 <p>
   <a href="#実機スクリーンショット--11テーマスタジオ">実機画面</a> ·
-  <a href="#v2-主要新機能ハイライト">新機能詳細</a> ·
+  <a href="#v3-主要新機能ハイライト">新機能詳細</a> ·
   <a href="#全機能一覧マトリクス">全機能一覧</a> ·
   <a href="#クイックデプロイ--無停止アップグレード">導入手順</a> ·
   <a href="#alibaba-cloud-ram-最小権限ポリシー">RAM 権限</a> ·
@@ -54,8 +54,8 @@
       未紐付けの遊休 EIP、未マウントの独立ディスク、期限切れ孤立スナップショット、課金継続停止（<code>KeepCharging</code>）中の ECS を一括検出し安全に整理。<b>TCP / HTTP / HTTPS</b> 定期プローブによる自動フェイルオーバーも搭載。
     </td>
     <td width="50%" valign="top">
-      <h4>🎨 11種類の独立デザインテーマ &amp; 超軽量アセット</h4>
-      デフォルトの<b>クラシック暖色（うまるテーマ）</b>を筆頭に、11種類の独立デザイン言語 × 22通りのライト/ダーク表示すべてで WCAG AA+ コントラストを検証済み。メタデータ除去済み WebP 画像一式は合計わずか <b>315.9 KB</b> です。
+      <h4>🎨 11種の独立レイアウト · 専用マスク · グローバルうまる Logo</h4>
+      デフォルトの<b>クラシック暖色（うまる）</b>を筆頭に、11種類の独立レイアウト × 22モード ＋ <b>11種類のテーマ専用プライバシーマスク</b>を搭載。全テーマ＆圧縮 ICO（<code>9.5 KB</code>）標準でうまるアイコンを採用し、16種のうまるアバターを全体切替可能。
     </td>
   </tr>
 </table>
@@ -92,7 +92,7 @@
   <br /><sub><b>11種類の独立テーマビジュアルスタジオ</b> · クラシック暖色（うまる）、スイスミニマル、軌道 HUD、純バウハウス、リキッドグラス、オーロラプリズム、サイバーネオン、アトリエゴールド、翠竹和紙、深海潮汐、桜霧和紙をリロードなしで即時切替</sub>
 </p>
 
-### 2. 新規追加3テーマ ＆ v2 目玉機能プレビュー
+### 2. 新規追加3テーマ ＆ 主要機能プレビュー
 
 <table>
   <tr>
@@ -160,7 +160,7 @@
 
 ---
 
-## v2 主要新機能ハイライト
+## v3 主要新機能ハイライト
 
 ### 1. 複数アカウント月額予算リレー（`budget` モード）＆ 4ステップ一括ウィザード
 Alibaba Cloud 国際版の少額月額コスト管理（コミュニティで目安とされる `< $0.50 USD` 請求基準ライン）や複数アカウントの計画的な長期運用向けに新設：
@@ -179,8 +179,16 @@ Alibaba Cloud 国際版の少額月額コスト管理（コミュニティで目
 - 各編排グループで **TCP**・**HTTP**・**HTTPS** プローブを設定可能（任意ポート / パス、応答遅延記録、プライベート IP・ループバック・メタデータ IP を遮断する SSRF 防御内蔵）。
 - 連続失敗回数がしきい値に達すると即時アラートを送信し、健全な待機ノードへ自動フェイルオーバー＆全関連 DNS を同期します。
 
-### 4. 11種類の独立テーマビジュアルスタジオ
-全11テーマは単なる配色変更ではなく、レイアウト設計・タイポグラフィ・独自カスタムベクターアイコン群・ECharts 配色・メタデータ除去済み圧縮 WebP アセット（全39ファイル合計 **315.9 KB**）を備えた独立デザインシステムです。ライト／ダーク計22モードすべてで WCAG AA+ コントラストとオーバーフローゼロを検証済み：
+### 4. Alibaba Cloud（中国版・国際版）高度運用マトリクス＆体験強化（v3）
+中国版（CNY）・国際版（USD）の公式 OpenAPI に基づき、日常運用とリスク管理を大幅に強化：
+- **クーポン / リソースパック / サブスクリプション期限ボード＆システムイベント通知**：キャッシュクーポン（試用クレジット含む）・有効リソースパック・14日以内に満了する PrePaid ECS を一元管理（`14/7/3` 日前および残量 `<10%` 警告）。さらに `DescribeInstanceHistoryEvents` で計画再起動・ハードウェア障害・Spot 回収予兆を先回り通知。
+- **作成前リアルタイム見積（`DescribePrice`）＆マルチゾーン Spot 最安レーダー**：インスタンス作成前に割引後の実支払見込額を照会。直近1時間の `DescribeSpotPriceHistory` を横断取得し、Spot 再構築時は在庫あり最安ゾーンを自動優先。
+- **セキュリティグループ（SG）クイック許可・JIT 自動失効・自宅 DDNS 動的ホワイトリスト**：現在のクライアント IP をワンクリック許可、`1h / 3h / 24h` 後の自動取消（JIT）、自宅 DDNS の5分毎自動同期、`0.0.0.0/0` 高リスクポート警告に対応。
+- **ECS 高頻度運用ボックス＆Cloud Assistant 厳格ホワイトリスト（デフォルト無効）**：リネーム・POST 安全パスワード再設定・削除保護切替・従量自動解放時刻・期限付き一時スナップショット＆ロールバック・CPU アーキテクチャ適合 OS 再インストールをパネル内で完結。オプションの Cloud Assistant は**デフォルト無効**で、有効化後も内蔵3テンプレート（60秒プローブ導入/削除・読み取り専用診断）のみ許可し任意コマンド実行を完全遮断。
+- **軽量ホストテレメトリ＆運用効率化**：詳細ドロワーに CPU / メモリ / ディスク / 負荷を表示（ローカル60秒プローブ `/proc` 優先・CMS `DescribeMetricLast` 補完）；**月額予算リレーのドライラン試算**、**全アカウント一括権限診断**、**AliDNS + Cloudflare DoH 二重伝播検証**、**ドメイン＆解決 IP ワンクリックコピー（プライバシーマスク中は自動保護）**、**`.ecsbkp` 復元前プレビュー＆SHA-256 改ざん検証**、**日次課金急増アラート**、**アラート嵐の緊急優先マージ**、**EIP 交換後のポート疎通検証＆プローブオフライン監視・手動校正**を搭載。
+
+### 5. 11種類の独立レイアウトテーマ・専用マスク模様・グローバルうまるアイコン
+全11テーマそれぞれに独自のレイアウト構成（トップバー、左右サイドレール、分割カード、フローティンググラス、GPU 合成アニメーション）を採用しつつ、デフォルトの**クラシック暖色（うまる）**はそのまま保持。非クラシック10テーマには**テーマ別軽量 SVG プライバシーマスク**（計 ~11 KB）を備え、全テーマ共通のロゴ＆多解像度 `/favicon.ico`（`9.5 KB`）は標準で第1うまるアイコン（元气小埋）を採用。全11テーマから16種のうまるアバター・カスタム画像・ローカル GIF をグローバル切替可能です：
 
 | # | テーマ名 | スタイル ID | デザインコンセプト |
 | :-: | :--- | :--- | :--- |
@@ -209,10 +217,12 @@ Alibaba Cloud 国際版の少額月額コスト管理（コミュニティで目
 | **単機キープアライブ稼働窓** | インスタンスごとに日次時間帯（`24:00`・日付跨ぎ `20:00–06:00` 対応）と月次日付範囲（`1–31` 日）の積集合で稼働制御；時間外停止では誤報を出さず、編排グループ参加時は自動譲歩。 |
 | **予算リレー & 4ステップウィザード** | 複数アカウント `budget` モード（`relay` / `equalize`）＆4ステップウィザード、親アカウント請求重複除外、未計上見積もり、4桁 `RoundDownDiscount`、上限到達時アクション、残量＆残日数予測。 |
 | **ヘルスプローブ & 隠れ課金監査** | **TCP/HTTP/HTTPS プローブ**（SSRF 防止・応答時間記録・自動フェイルオーバー）および **隠れ課金一括スキャン＆安全クリーンアップ**。 |
-| **明示的マルチドメイン DNS** | **Cloudflare / Alibaba Cloud DNS / Tencent DNSPod / Huawei Cloud DNS** 対応（読み取り専用疎通テスト付き）；複数レコードを単機/グループに紐付け、停止や切替中も有効な IP を保持して空書きを防止。 |
-| **一括操作 & Spot 代替スペック復旧** | 複数選択での **起動 / 節約停止 / 再起動 / 停止モード設定 / メンテ引継ぎ**、`SSH Config` / `CSV` 出力；Spot 再構築テンプレートは**代替スペック（`FallbackInstanceTypes`）とマルチゾーン自動フォールバック**に対応。 |
-| **費用センター（BSS）& 予算保護** | 中国版（CNY）・国際版（USD）の残高・月額消費・割引/端数切捨て/未払内訳・7/14/30日明細・残高低下警告・日次線形予測遮断。 |
-| **おやすみ通知・Passkey・TG Bot・暗号化バックアップ** | **SMTP**、**双方向 Telegram Bot**（`/rotations`、`/billing`、インライン操作）、**独立 Bark**、**Webhook**、**夜間おやすみ時間帯**（重大アラートは即時貫通）；**複数デバイス Passkey**、権限分離 API Key、**Argon2id + SecretBox** 暗号化バックアップ（`.ecsbkp`・S3 / WebDAV 自動送信）。 |
+| **明示的マルチドメイン DNS & DoH 検証** | **Cloudflare / Alibaba Cloud DNS / Tencent DNSPod / Huawei Cloud DNS** 対応（読み取り専用疎通テスト付き）；複数レコードを単機/グループに紐付け、**ドメイン＆IP ワンクリックコピー**（マスク中自動保護）および **AliDNS + Cloudflare DoH 二重検証**に対応。停止や切替中も有効な IP を保持して空書きを防止。 |
+| **SG JIT / ECS 運用 / Cloud Assistant** | **セキュリティグループ**：クライアント IP 即時許可、`1–24h` JIT 自動取消、5分毎の自宅 DDNS 同期、`0.0.0.0/0` 警告。<br>**ECS 運用**：改名・POST パスワード再設定・削除保護・自動解放予約・期限付きスナップショット/復元・アーキテクチャ適合 OS 再インストール；**Cloud Assistant（デフォルト無効・3種内蔵テンプレート限定）**。 |
+| **クーポン・リアルタイム見積・ホスト監視** | **クーポン / リソースパック / 期限管理**＆`DescribeInstanceHistoryEvents` 事前警告；作成前 **`DescribePrice` リアルタイム見積**＆**Spot 価格レーダー**；軽量 **CPU/メモリ/ディスク監視**（ローカルプローブ優先・CMS 補完）、**日次課金急増警告**、**一括アカウント権限診断**。 |
+| **一括操作 & Spot 代替スペック復旧** | 複数選択での **起動 / 節約停止 / 再起動 / 停止モード設定 / メンテ引継ぎ**、`SSH Config` / `CSV` 出力；Spot 再構築テンプレートは**代替スペック（`FallbackInstanceTypes`）＆Spot 価格レーダー連携の最安ゾーン自動フォールバック**に対応。 |
+| **費用センター（BSS）& 予算保護** | 中国版（CNY）・国際版（USD）の残高・月額消費・割引/端数切捨て/未払内訳・7/14/30日明細・残高低下警告・日次課金急増警告・**予算リレードライラン試算**。 |
+| **おやすみ通知・Passkey・TG Bot・暗号化バックアップ** | **SMTP**、**双方向 Telegram Bot**（`/rotations`、`/billing`、インライン操作＆プローブ校正）、**独立 Bark**、**Webhook**、**アラート嵐の緊急優先集約**、**夜間おやすみ時間帯**；**複数デバイス Passkey**、権限分離 API Key、**Argon2id + SecretBox** バックアップ（`.ecsbkp` **復元前プレビュー＆SHA-256 検証付き**）。 |
 
 ---
 
@@ -447,6 +457,23 @@ curl -fsS http://127.0.0.1:43211/readyz
 
 </details>
 
+<details>
+<summary><b>v3 オプション拡張 RAM 権限（最小権限の原則に基づき3層から必要なもののみ追加）</b></summary>
+<br />
+
+- **第1層 · 読み取り専用インサイト**（クーポン/リソースパック、リアルタイム見積、Spot 価格レーダー、システム保守イベント、CMS 最新メトリクス）：
+  - `bssapi:QueryCashCoupons`、`bssopenapi:QueryCashCoupons`、`bssapi:QueryResourcePackageInstances`、`bssopenapi:QueryResourcePackageInstances`
+  - `ecs:DescribePrice`、`ecs:DescribeSpotPriceHistory`、`ecs:DescribeInstanceHistoryEvents`
+  - `cms:DescribeMetricLast`
+- **第2層 · セキュリティグループ JIT＆ECS 運用操作**（SG 取消・改名/パスワード/自動解放・一時スナップショット復元・OS 再インストールを使う場合のみ）：
+  - `ecs:RevokeSecurityGroup`、`ecs:ModifyInstanceAttribute`、`ecs:ModifyInstanceAutoReleaseTime`
+  - `ecs:CreateSnapshot`、`ecs:ResetDisk`、`ecs:ReplaceSystemDisk`
+- **第3層 · Cloud Assistant 独立 Opt-In 権限（高権限注意・デフォルト無効のため通常は付与不要）**：
+  - `ecs:DescribeCloudAssistantStatus`、`ecs:RunCommand`、`ecs:DescribeInvocationResults`
+  - ⚠️ **セキュリティ注意**：`ecs:RunCommand` は高権限 API です。システム設定で Cloud Assistant を明示的に有効化する場合のみ付与してください（バックエンドは内蔵3テンプレートのみ許可し、任意のシェル実行は不可）。
+
+</details>
+
 ---
 
 ## 環境変数リファレンス
@@ -470,7 +497,7 @@ curl -fsS http://127.0.0.1:43211/readyz
 go vet ./...
 go test -race -count=1 ./...
 
-# フロントエンドロジック・11テーマ契約・プライバシーマスク単体テスト（全116件）
+# フロントエンドロジック・11テーマ契約・グローバルうまるロゴ・プライバシーマスク単体テスト（全118件）
 node --test tests/*.cjs
 
 # マルチビューポート ヘッドレス Chrome プライバシー＆レスポンシブ検証

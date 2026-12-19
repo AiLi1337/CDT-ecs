@@ -4,7 +4,7 @@
 
 # CDT-ECS — 阿里云 ECS & CDT 智能流量守卫与多机编排控制台
 
-**三口径流量熔断 · 多号月费预算接力与 4 步一键轮换向导 · 云端隐形扣费体检 · 周期性业务探活 · 4 步无损换 EIP · 十一套独立主题视觉工坊**
+**三口径流量熔断 · 多号月费预算接力与干跑推演 · 安全组 JIT / 家庭 DDNS 白名单 · 实时询价与抢占低价雷达 · 代金券/资源包到期预警 · 十一套独立布局与专属打码主题**
 
 <p>
   <b>🇨🇳 简体中文</b> &nbsp;|&nbsp;
@@ -15,7 +15,7 @@
 [![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
 [![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
 [![Stack](https://img.shields.io/badge/Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?style=for-the-badge&logo=go&logoColor=white)](#核心功能全景)
-[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#十一套独立主题视觉工坊)
+[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#5-十一套独立布局主题专属打码肌理与全局小埋图标)
 [![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=for-the-badge)](LICENSE)
 
 <p>
@@ -54,8 +54,8 @@
       一键扫描闲置未绑定 EIP、未挂载独立云盘、超期孤儿快照与普通停机仍计费实例，安全防误删清理；支持 <b>TCP / HTTP / HTTPS</b> 周期业务探活与自动故障转移。
     </td>
     <td width="50%" valign="top">
-      <h4>🎨 11 套独立主题视觉工坊 &amp; 极简轻量</h4>
-      <b>默认经典暖系（小埋主题）</b>领衔，共 11 套独立界面设计语言 × 22 种明暗模式，全部通过 WCAG AA+ 对比度校验；全套无元数据压缩 WebP 静态图集仅 <b>315.9 KB</b>。
+      <h4>🎨 11 套独立排版主题 · 专属打码 · 全局小埋 Logo</h4>
+      <b>默认经典暖系（小埋主题）</b>领衔，11 套独立空间排版 × 22 种明暗模式 + <b>11 套主题专属隐私打码肌理</b>；全站与网站 ICO（<code>9.5 KB</code>）默认使用小埋头像，16 款头像跨全主题全局自由切换。
     </td>
   </tr>
 </table>
@@ -179,8 +179,16 @@
 - 每个多机编排组均可开启周期性业务探活，支持 **TCP 端口连通** 或 **HTTP / HTTPS 状态码校验**（自定义端口与路径，内置公网 IPv4 SSRF 安全防护，拒绝探测私网 / 回环 / 元数据地址）。
 - 实时记录最近探测延迟与状态，达到连续失败阈值时自动触发告警并无缝故障转移至健康备机，同时同步刷新全部关联域名解析。
 
-### 4. 十一套独立主题视觉工坊
-所有 11 套主题均为**独立设计语言**（非简单换色），各自拥有独立排版节奏、色彩体系、定制矢量导航图标库、ECharts 图表配色与无元数据压缩 WebP 视觉资产（全部 39 张 WebP 静态图合计仅 **315.9 KB**），22 种明暗模式全部通过自动化浏览器对比度与零溢出回归验证：
+### 4. 阿里云双站深度运维矩阵与体验增强（v3 新增）
+全面覆盖阿里云中国站（CNY）与国际站（USD）日常高频实操与风控，**所有云端接口均按官方 OpenAPI 实测核验**：
+- **卡券 / 资源包 / 包年包月到期看板与系统运维预警**：统一汇总代金券（含试用金）余量、生效资源包额度与 14 天内到期包年包月 ECS，自动推送 `14/7/3` 天到期与 `<10%` 余量预警；周期轮询 `DescribeInstanceHistoryEvents`，主动预警硬件故障、计划重启与抢占回收事件。
+- **建机前实时询价与抢占低价雷达**：创建实例前直连 `DescribePrice` 精准测算折后实付价；一键扫描区域多可用区近 1 小时 `DescribeSpotPriceHistory` 现价并自动优先最便宜有库存可用区重建。
+- **安全组快捷放行、JIT 临时端口与家庭 DDNS 白名单**：支持一键放行本机公网 IP、设置 `1h / 3h / 24h` 到期自动撤销（JIT）、绑定家庭 DDNS 域名每 5 分钟自动更新白名单，并自动标红高危 `0.0.0.0/0` 端口。
+- **ECS 高频运维箱与云助手严格白名单（默认关闭）**：面板内一站式完成改名、POST 安全重置密码、释放保护开关、按量定时自动释放、自动过期防失误临时快照（含系统盘回滚 / 按架构安全重装）；另提供**默认关闭**的阿里云云助手（Cloud Assistant）通道，手动开启后仅允许执行 3 项内置只读/探针白名单模板（免 SSH 安装/卸载探针、只读主机体检），绝不接受任意 Shell 输入。
+- **轻量主机遥测与全链路提效工具**：实例详情内置 CPU / 内存 / 磁盘 / 负载看板（优先读取本地 60s 探针 `/proc` 零 API 成本，缺失时补采 CMS `DescribeMetricLast`）；支持**月费接力时间轴干跑推演**、**全账号批量权限体检**、**DoH 双通道 DNS 生效核验（AliDNS + Cloudflare）**、**一键单点复制域名 / 解析 IP（隐私打码模式自动防复制）**、**备份 `.ecsbkp` 恢复前预检与 SHA-256 防篡改校验**、**账单日消费环比突增预警**、**告警风暴合并去重**，以及**换 EIP 后端口自动验活（TCP/HTTP）与探针离线告警/校准**。
+
+### 5. 十一套独立布局主题、专属打码肌理与全局小埋图标
+所有 11 套主题均为**独立空间架构与多色调设计语言**（涵盖顶栏、左侧窄栏/宽栏轨道、双栏卡片、三栏悬浮仪表等不同布局与 GPU 合成层动效），**保留默认经典小埋主题原汁原味**；10 套非经典主题各配**独立 SVG 主题专属隐私打码肌理**（如极简批注条、科技遥测脉冲、包豪斯色块、苹果液态磨砂、极光霓虹、赛博警戒条、黑金菱纹、翠竹叶脉、深海声呐、樱雾花瓣，合计仅 ~11 KB）；全站默认统一使用「元气小埋」Logo 与多分辨率压缩网站图标（`/favicon.ico` 仅 **9.5 KB**），全部 11 套主题均可在「设置 → 外观与备份」一键全局切换 16 款小埋头像、上传自定义图片或本地 GIF：
 
 | # | 主题名称 | 英文代号 | 风格定位与视觉特征 |
 | :-: | :--- | :--- | :--- |
@@ -209,10 +217,12 @@
 | **单机保活 & 运行窗口** | 按单台实例独立设置每日时间窗口（支持 `24:00` 与跨零点如 `20:00–06:00`）和每月日期窗口（`1–31` 日，小月自动对齐月末）的交集运行；窗口外静默停机不误报异常告警，入编排组自动让位防互搏。 |
 | **月费预算接力 & 一键向导** | 多号月费预算接力（`budget` 模式）与 4 步一键轮换向导（100% 不修改既有老编排组）：支持国际站 `0.50 USD` 参考线接力控费（`relay`）与多号费用均摊（`equalize`）、同阿里云主账号账单去重、在途未出账估算、官方截尾抹零（`RoundDownDiscount`）与产品构成展示、全员达红线停机/保业务兜底、次月 1 日自动重置，以及总池剩余流量与覆盖天数预测。 |
 | **周期探活 & 隐形扣费体检** | **周期性业务探活（TCP/HTTP/HTTPS）**：自定义端口 / 路径、延迟追踪与连续失败自动告警或故障转移（内置公网 IPv4 SSRF 防护）。<br>**隐形扣费体检与安全清理**：一键扫描闲置未绑定 EIP、未挂载云盘、超期孤儿快照及普通停机仍计费（`KeepCharging`）实例，清理前强制校验地域、删除保护与换 IP 保留锁。 |
-| **显式多域名 DNS 绑定 & 测试** | 支持 **Cloudflare / 阿里云 DNS / 腾讯云 DNSPod / 华为云 DNS**（含只读一键连通性验证）；多条子域名或根域名 `@` 可绑定至任意单机或编排组，支持拖拽排序与手动校验同步；停机、空档或换 IP 过渡期间自动保持原有效解析，绝不写入空记录。 |
-| **批量操作 & 抢占式多规格兜底** | 实例支持列表 / 卡片多选 **批量开机 / 省钱停机 / 重启 / 停机偏好 / 维护接管**，以及一键导出 `SSH Config` 与 `CSV`。<br>抢占式（Spot）重建模板支持 **备选规格（`FallbackInstanceTypes`）与跨可用区自动降级兜底**，同区复用并自动回收未用网络资源。 |
-| **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、目录折前 / 优惠 / 官方抹零 / 已付待付总览、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限与按天线性外推保护。 |
-| **免打扰通知、Passkey & TG Bot** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**（支持 `/rotations`、`/billing` 与内联换班 / 预算评估 / 解除软熔断）、**独立 Bark 推送**、**企业微信 / 钉钉 / 飞书 / Server酱 Webhook** 与 **夜间免打扰时段**（常规播报延迟投递，全部高危告警实时穿透）；支持 **多设备 Passkey 备注管理与原子防锁死守卫**、分级 API Key 及 Argon2id 跨机重加密备份（`.ecsbkp`）。 |
+| **显式多域名 DNS 绑定 & DoH 核验** | 支持 **Cloudflare / 阿里云 DNS / 腾讯云 DNSPod / 华为云 DNS**（含只读一键连通性验证）；多条子域名或根域名 `@` 可绑定至任意单机或编排组，支持拖拽排序、**一键单点复制域名与解析 IP**（隐私打码模式自动拦截复制）及 **AliDNS + Cloudflare DoH 双通道生效核验**；停机、空档或换 IP 过渡期间自动保持原有效解析，绝不写入空记录。 |
+| **安全组 JIT / ECS 高频运维 / 云助手** | **安全组快捷放行**：一键放行本机 IP、1–24h 临时端口自动撤销（JIT）、家庭 DDNS 每 5 分钟动态白名单与高危 `0.0.0.0/0` 端口标红。<br>**ECS 运维箱**：改名、POST 重置密码、释放保护、按量定时自动释放、自动过期防失误临时快照 / 回滚、按 CPU 架构安全重装系统；支持**默认关闭的云助手严格白名单**（仅内置免 SSH 装/卸探针与只读体检）。 |
+| **卡券/资源包、实时询价与主机遥测** | 汇总 **代金券（试用金）/ 资源包 / 包年包月到期看板** 与 `DescribeInstanceHistoryEvents` 计划运维预警；建机前 **实时询价（`DescribePrice`）** 与 **抢占低价多可用区雷达（`DescribeSpotPriceHistory`）**；轻量 **CPU/内存/磁盘遥测**（本地探针 `/proc` 优先，缺失回退 CMS）、**账单日消费环比突增预警** 与 **全账号一键批量权限体检**。 |
+| **批量操作 & 抢占式多规格兜底** | 实例支持列表 / 卡片多选 **批量开机 / 省钱停机 / 重启 / 停机偏好 / 维护接管**，以及一键导出 `SSH Config` 与 `CSV`。<br>抢占式（Spot）重建模板支持 **备选规格（`FallbackInstanceTypes`）与跨可用区按实时低价雷达自动降级兜底**，同区复用并自动回收未用网络资源。 |
+| **费用中心（BSS）与预算风控** | 支持中国站（CNY）与国际站（USD）余额查询、月度消费、目录折前 / 优惠 / 官方抹零 / 已付待付总览、近 7/14/30 天账单明细、同主账号多密钥自动去重、余额低告警、月度预算上限、日消费突增预警与月费接力时间轴干跑推演。 |
+| **免打扰通知、Passkey & TG Bot** | 支持 **SMTP 邮件**、**Telegram 双向控机 Bot**（支持 `/rotations`、`/billing` 与内联换班 / 预算评估 / 解除软熔断 / 探针校准）、**独立 Bark 推送**、**企业微信 / 钉钉 / 飞书 / Server酱 Webhook**、**告警风暴合并去重（紧急优先）** 与 **夜间免打扰时段**；支持 **多设备 Passkey**、分级 API Key 及 **Argon2id + SecretBox 加密备份（恢复前体检 + SHA-256 摘要校验）**。 |
 
 ---
 
@@ -470,6 +480,23 @@ curl -fsS http://127.0.0.1:43211/readyz
 
 </details>
 
+<details>
+<summary><b>v3 可选扩展权限包（按最小权限分三层按需追加，无需全部授予）</b></summary>
+<br />
+
+- **第 1 层 · 只读增强权限**（卡券/资源包看板、实时询价、抢占低价雷达、系统运维事件、CMS 最新指标）：
+  - `bssapi:QueryCashCoupons`、`bssopenapi:QueryCashCoupons`、`bssapi:QueryResourcePackageInstances`、`bssopenapi:QueryResourcePackageInstances`
+  - `ecs:DescribePrice`、`ecs:DescribeSpotPriceHistory`、`ecs:DescribeInstanceHistoryEvents`
+  - `cms:DescribeMetricLast`
+- **第 2 层 · 安全组 JIT 与实例高频运维权限**（仅需在面板快捷管理安全组 / 改名重置密码 / 定时释放 / 防失误快照回滚 / 重装系统时追加）：
+  - `ecs:RevokeSecurityGroup`、`ecs:ModifyInstanceAttribute`、`ecs:ModifyInstanceAutoReleaseTime`
+  - `ecs:CreateSnapshot`、`ecs:ResetDisk`、`ecs:ReplaceSystemDisk`
+- **第 3 层 · 云助手免 SSH 独立 Opt-In 权限（高权限提示，默认关闭且无需授予）**：
+  - `ecs:DescribeCloudAssistantStatus`、`ecs:RunCommand`、`ecs:DescribeInvocationResults`
+  - ⚠️ **安全提示**：`ecs:RunCommand` 属于高权限接口，仅建议在确需免 SSH 安装探针或只读体检时单独授予；面板后端默认关闭云助手且严格锁死 3 项内置白名单模板，不接受任意命令行参数。
+
+</details>
+
 ---
 
 ## 使用与判读要点
@@ -511,7 +538,7 @@ curl -fsS http://127.0.0.1:43211/readyz
 go vet ./...
 go test -race -count=1 ./...
 
-# 前端逻辑、11 套主题视觉合约与隐私遮罩单测（116 项全量通过）
+# 前端逻辑、11 套主题视觉合约、全局小埋图标与隐私遮罩单测（118 项全量通过）
 node --test tests/*.cjs
 
 # 多视口无头浏览器隐私泄露与响应式布局测试（需安装 playwright-core 与本地 Chrome）

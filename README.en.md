@@ -4,7 +4,7 @@
 
 # CDT-ECS — Alibaba Cloud ECS & CDT Smart Traffic Guard & Multi-Node Orchestrator
 
-**Tri-Source Traffic Protection · Multi-Account Budget Relay & 4-Step Wizard · Orphan Cost Audit · Periodic Health Probes · 4-Step Lossless EIP Swap · 11 Studio Themes**
+**Tri-Source Traffic Protection · Budget Relay & Dry-Run · SG JIT & Home DDNS · Real-Time Pricing & Spot Radar · Coupons/Packages · 11 Studio Layouts & Bespoke Privacy Mosaics**
 
 <p>
   <a href="README.MD">🇨🇳 简体中文</a> &nbsp;|&nbsp;
@@ -15,12 +15,12 @@
 [![Docker Image](https://img.shields.io/badge/GHCR-ghcr.io%2Fclawpai%2Fcdt--ecs-0ea5e9?style=for-the-badge&logo=docker&logoColor=white)](https://github.com/clawpai/CDT-ecs/pkgs/container/cdt-ecs)
 [![Platform](https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-10b981?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/clawpai/CDT-ecs/actions)
 [![Stack](https://img.shields.io/badge/Go%201.26%20%2B%20SQLite%20%2B%20Vue%203-f59e0b?style=for-the-badge&logo=go&logoColor=white)](#full-feature-matrix)
-[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#4-11-independent-studio-themes)
+[![Themes](https://img.shields.io/badge/Themes-11%20Studio%20Styles-ec4899?style=for-the-badge)](#5-11-distinct-studio-layouts-bespoke-privacy-mosaics--global-umaru-logo)
 [![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=for-the-badge)](LICENSE)
 
 <p>
   <a href="#live-screenshots--11-theme-studio">Screenshots</a> ·
-  <a href="#whats-new-in-v2">New Features</a> ·
+  <a href="#whats-new-in-v3">New Features</a> ·
   <a href="#full-feature-matrix">Features</a> ·
   <a href="#quick-deploy--upgrade">Quick Deploy</a> ·
   <a href="#alibaba-cloud-ram-least-privilege-policies">RAM Policies</a> ·
@@ -54,8 +54,8 @@
       One-click scan for idle unassociated EIPs, unattached disks, stale orphan snapshots, and stopped <code>KeepCharging</code> ECS instances with guarded cleanup; plus <b>TCP / HTTP / HTTPS</b> health probes with automatic failover.
     </td>
     <td width="50%" valign="top">
-      <h4>🎨 11 Independent Studio Themes &amp; Ultra-Light Assets</h4>
-      Led by the default <b>Cozy Warm (Umaru)</b> theme, all 11 bespoke design languages × 22 light/dark modes pass WCAG AA+ contrast checks with distinct custom vector icon sets and lossless-metadata-stripped WebP assets totaling just <b>315.9 KB</b>.
+      <h4>🎨 11 Distinct Layouts · Bespoke Mosaics · Global Umaru Logo</h4>
+      Led by the default <b>Cozy Warm (Umaru)</b> theme, 11 distinct layout architectures × 22 light/dark modes + <b>11 bespoke privacy mosaic textures</b>; global default Umaru logo &amp; compressed ICO (<code>9.5 KB</code>) with 16 Umaru avatars selectable across every theme.
     </td>
   </tr>
 </table>
@@ -92,7 +92,7 @@
   <br /><sub><b>11-Theme Visual Studio Gallery</b> · Instant live switching across Cozy Warm (Umaru), Swiss Minimal, Orbital HUD, Pure Bauhaus, Liquid Glass, Aurora Prism, Cyber Neon, Atelier Gold, Nordic Sage, Abyssal Tide &amp; Washi Sakura</sub>
 </p>
 
-### 2. Three New Studio Themes & Flagship v2 Capabilities
+### 2. Three New Studio Themes & Flagship Capabilities
 
 <table>
   <tr>
@@ -160,7 +160,7 @@
 
 ---
 
-## What's New in v2
+## What's New in v3
 
 ### 1. Multi-Account Budget Relay (`budget` Mode) & 4-Step One-Click Wizard
 Built for Alibaba Cloud International small-bill cost control (commonly referenced around the `< $0.50 USD` monthly round-down reference line) and predictable multi-account budgeting:
@@ -179,8 +179,16 @@ Unexpected bills after stopping an instance usually come from forgotten hourly-b
 - Each rotation group can enable periodic **TCP**, **HTTP**, or **HTTPS** health checks with custom port/path, latency tracking, and built-in public IPv4 SSRF protection (blocking private, loopback, and cloud metadata ranges).
 - Once consecutive failures hit your threshold, the controller alerts immediately and fails over cleanly to the next healthy standby node while refreshing all bound DNS records.
 
-### 4. 11 Independent Studio Themes
-All 11 themes are complete, distinct visual systems — each with dedicated typography, surface geometry, custom vector navigation icons, matching ECharts palettes, and metadata-stripped compressed WebP assets (**315.9 KB total across all 39 WebP files**). Every theme is verified across all **22 Light & Dark modes** for WCAG AA+ contrast and zero layout overflow:
+### 4. Deep Alibaba Cloud (China & International) Ops Matrix & Productivity Enhancements (v3)
+Built against official verified Alibaba Cloud OpenAPIs across both China (`CNY`) and International (`USD`) accounts:
+- **Coupons, Resource Packages, PrePaid Expiry & System Events**: Unified dashboard for cash coupons (including trial credits), active resource packages, and PrePaid ECS instances expiring within 14 days (automated `14/7/3`-day and `<10%` alerts), plus `DescribeInstanceHistoryEvents` proactive alerts for planned reboots, hardware faults, and spot preemption notices.
+- **Pre-Creation Real-Time Price Quote & Multi-Zone Spot Radar**: Live `DescribePrice` quotes before provisioning; scans 1-hour `DescribeSpotPriceHistory` across zones and automatically prioritizes the cheapest in-stock zone during Spot rebuilds.
+- **Security Group Quick-Allow, JIT Auto-Revoke & Home DDNS Whitelist**: One-click allow current client IP, set `1h / 3h / 24h` auto-revoking temporary rules (JIT), sync a home DDNS hostname every 5 minutes, and highlight risky `0.0.0.0/0` rules.
+- **ECS High-Frequency Ops Box & Opt-In Cloud Assistant (Default OFF)**: Rename instance, POST password reset, toggle `DeletionProtection`, schedule `AutoReleaseTime`, create auto-expiring temporary rollback snapshots, or safely reinstall OS matching CPU architecture; optional Cloud Assistant channel is **disabled by default** and strictly locked to 3 built-in safe templates (install/uninstall 60s probe, read-only host check) — zero arbitrary shell execution.
+- **Lightweight Host Telemetry & Workflow Boosters**: CPU / Memory / Disk / Load panel in the instance drawer (reads zero-API local probe `/proc` first, falls back to CMS `DescribeMetricLast`); **Budget Relay Dry-Run timeline simulator**, **batch account permission audit**, **dual-resolver DoH DNS propagation verifier (AliDNS + Cloudflare)**, **single-click Domain & Resolved IP copy (privacy-mask protected)**, **non-destructive `.ecsbkp` restore preview with SHA-256 tamper verification**, **daily spend spike alerts**, **alert storm coalescing (critical first)**, and **post-EIP-swap port probe & probe offline calibration**.
+
+### 5. 11 Distinct Studio Layouts, Bespoke Privacy Mosaics & Global Umaru Logo
+Every custom theme features its own spatial layout architecture (topbars, left icon/wide rails, split cards, floating glass strips, GPU composite-only motion) while preserving the **Cozy Warm (Umaru)** default theme intact. All 10 custom themes include **tailored lightweight SVG privacy mosaics** (~11 KB combined), and the entire console + multi-resolution `/favicon.ico` (`9.5 KB`) defaults globally to the first Umaru portrait (`元气小埋`), with all **16 Umaru avatars** selectable globally across all 11 themes:
 
 | # | Theme Name | Style ID | Visual Direction |
 | :-: | :--- | :--- | :--- |
@@ -209,10 +217,12 @@ All 11 themes are complete, distinct visual systems — each with dedicated typo
 | **Single-Node Keep-Alive Windows** | Independent daily time window (supports `24:00` and cross-midnight ranges like `20:00–06:00`) intersected with monthly day range (`1–31`); silent off-window stops without false alerts; automatically yields when joining a rotation group. |
 | **Budget Relay & 4-Step Wizard** | Multi-account `budget` mode (`relay` / `equalize`) + 4-step wizard; deduplicated parent-account billing, unposted estimate, 4-decimal `RoundDownDiscount`, exhaustion policy (`stop_all` / `keep_lowest`), monthly reset, and multi-pool runway forecasts. |
 | **Health Probes & Orphan Cost Audit** | **TCP/HTTP/HTTPS Health Probes** with SSRF guard, latency metrics, and auto-failover.<br>**Hidden Cost Audit** for idle EIPs, unattached disks, orphan snapshots, and `KeepCharging` stops with guarded cleanup. |
-| **Explicit Multi-Domain DNS** | Supports **Cloudflare / Alibaba Cloud DNS / Tencent DNSPod / Huawei Cloud DNS** with read-only connectivity tests; bind multiple subdomains or `@` to any instance or group; preserves last valid IP during stops/swaps and never writes empty records. |
-| **Batch Ops & Multi-Spec Spot Rebuild** | Multi-select **Start / StopCharging / Reboot / Stop Pref / Maintenance Takeover**, plus one-click `SSH Config` & `CSV` export. Spot rebuild templates support **fallback instance types (`FallbackInstanceTypes`) & cross-zone failover**. |
-| **Billing Center (BSS)** | China (`CNY`) & International (`USD`) balance, monthly overview, pretax/discount/round-down/outstanding breakdown, 7/14/30-day item bills, cross-region deduplication, low-balance alerts, and linear extrapolation breaker. |
-| **Quiet Hours, Passkey, TG Bot & Backups** | **SMTP**, **Two-Way Telegram Bot** (`/rotations`, `/billing`, inline actions), **Standalone Bark**, **WeCom/DingTalk/Feishu/ServerChan Webhooks**, and **Quiet Hours** (critical alerts always break through); **Multi-Device Passkey** with anti-lockout guard, scoped API keys, and **Argon2id + SecretBox** encrypted backups (`.ecsbkp`) with S3/WebDAV upload. |
+| **Explicit Multi-Domain DNS & DoH** | Supports **Cloudflare / Alibaba Cloud DNS / Tencent DNSPod / Huawei Cloud DNS** with read-only connectivity tests; bind multiple subdomains or `@` to any instance or group, **single-click copy domains & resolved IPs** (blocked in privacy mode), and verify propagation via **AliDNS + Cloudflare DoH**; never writes empty records during transitions. |
+| **SG JIT, ECS Ops & Cloud Assistant** | **Security Group Quick-Allow**: one-click client IP allow, `1–24h` JIT auto-revoke, 5-min Home DDNS whitelist & risky `0.0.0.0/0` alerts.<br>**ECS Ops**: rename, POST password reset, `DeletionProtection`, `AutoReleaseTime`, auto-expiring snapshots / rollback, arch-matched OS reinstall; **Opt-In Cloud Assistant** (default OFF, strict 3-template safe whitelist). |
+| **Coupons, Price Quotes & Telemetry** | **Cash Coupons / Resource Packages / PrePaid Expiry** dashboard & `DescribeInstanceHistoryEvents` alerts; live **`DescribePrice`** quotes & **Spot Price Radar**; lightweight **CPU/Mem/Disk telemetry** (probe `/proc` first, CMS fallback), **daily bill spike alerts**, and **batch account permission audit**. |
+| **Batch Ops & Multi-Spec Spot Rebuild** | Multi-select **Start / StopCharging / Reboot / Stop Pref / Maintenance Takeover**, plus one-click `SSH Config` & `CSV` export. Spot rebuild templates support **fallback instance types (`FallbackInstanceTypes`) & Spot-radar-guided cheapest-zone failover**. |
+| **Billing Center (BSS)** | China (`CNY`) & International (`USD`) balance, monthly overview, pretax/discount/round-down/outstanding breakdown, 7/14/30-day item bills, cross-region deduplication, low-balance alerts, daily spike alerts & **Budget Relay Dry-Run simulator**. |
+| **Quiet Hours, Passkey, TG Bot & Backups** | **SMTP**, **Two-Way Telegram Bot** (`/rotations`, `/billing`, inline actions & probe calibration), **Standalone Bark**, **Webhook**, **Alert Storm Coalescing** & **Quiet Hours**; **Multi-Device Passkey**, scoped API keys & **Argon2id + SecretBox** backups (`.ecsbkp` with **dry-run preview & SHA-256 tamper guard**). |
 
 ---
 
@@ -447,6 +457,23 @@ Never use your root account AccessKey. Create a dedicated RAM user in the [Aliba
 
 </details>
 
+<details>
+<summary><b>v3 Optional Least-Privilege Add-On Tiers (Attach Only What You Use)</b></summary>
+<br />
+
+- **Tier 1 · Read-Only Insights** (Coupons/Resource Packages, Live Price Quote, Spot Radar, System Maintenance Events, CMS Last Metrics):
+  - `bssapi:QueryCashCoupons`, `bssopenapi:QueryCashCoupons`, `bssapi:QueryResourcePackageInstances`, `bssopenapi:QueryResourcePackageInstances`
+  - `ecs:DescribePrice`, `ecs:DescribeSpotPriceHistory`, `ecs:DescribeInstanceHistoryEvents`
+  - `cms:DescribeMetricLast`
+- **Tier 2 · Security Group JIT & ECS Ops** (Attach only if using SG quick-revoke, rename/password/auto-release, snapshots/rollback, or OS reinstall):
+  - `ecs:RevokeSecurityGroup`, `ecs:ModifyInstanceAttribute`, `ecs:ModifyInstanceAutoReleaseTime`
+  - `ecs:CreateSnapshot`, `ecs:ResetDisk`, `ecs:ReplaceSystemDisk`
+- **Tier 3 · Opt-In Cloud Assistant (High-Privilege Warning — Disabled by Default, Not Required Otherwise)**:
+  - `ecs:DescribeCloudAssistantStatus`, `ecs:RunCommand`, `ecs:DescribeInvocationResults`
+  - ⚠️ **Security Note**: `ecs:RunCommand` is high-privilege. Only grant it if you explicitly enable Cloud Assistant in System Settings; the backend enforces a strict 3-template built-in whitelist and rejects arbitrary shell commands.
+
+</details>
+
 ---
 
 ## Environment Variables
@@ -470,7 +497,7 @@ Never use your root account AccessKey. Create a dedicated RAM user in the [Aliba
 go vet ./...
 go test -race -count=1 ./...
 
-# Frontend logic, 11-theme contract & privacy mask tests (116 tests)
+# Frontend logic, 11-theme contract, global Umaru logo & privacy mask tests (118 tests)
 node --test tests/*.cjs
 
 # Multi-viewport headless Chrome privacy & responsive layout audit
